@@ -26,6 +26,7 @@
 - `osascript` always appends exactly one trailing newline to a script's returned stdout, regardless of the content — strip it with `str.removesuffix("\n")`, never `.rstrip("\n")` (which would eat real trailing newlines from the message content too). See Task 14.
 - Original `.eml` is attached to the report as a `message/rfc822` MIME part (must use a parsed `Message` object, not raw bytes — see Task 8 note).
 - CAN-SPAM paragraph and legal-warning paragraph are static boilerplate (see Task 8 for exact text) — no per-email violation detection.
+- Malformed/unparseable `.eml` input (spec §12) is a named failure mode: `parse_eml` (Task 2, added in its fix round) wraps any `eml_parser` failure in `ParseError`. Every task that catches `ReporterAddressError`/`AbuseLookupError` per-message (Tasks 10, 11, 15) also catches `ParseError` alongside them, so a malformed message is isolated like any other failure rather than crashing the run.
 
 ---
 
@@ -1292,11 +1293,11 @@ git commit -m "Compose CAN-SPAM report with original email attached as evidence"
 - Test: `tests/test_pipeline.py`
 
 **Interfaces:**
-- Consumes: `parse_eml` (Task 2), `find_origin_ip` (Task 3), `resolve_auto_recipient` (Task 4), `Config` (Task 5), `LookupCache`/`find_abuse_contact`/`AbuseLookupError` (Tasks 6–7), `build_report` (Task 8)
+- Consumes: `parse_eml`/`ParseError` (Task 2), `find_origin_ip` (Task 3), `resolve_auto_recipient` (Task 4), `Config` (Task 5), `LookupCache`/`find_abuse_contact`/`AbuseLookupError` (Tasks 6–7), `build_report` (Task 8)
 - Produces:
   - `ReporterAddressError(Exception)`
   - `resolve_reporter_email(cli_from_email: str | None, config: Config, parsed: ParsedEmail) -> str`
-  - `process_email(raw: bytes, *, cli_from_email: str | None, cli_from_name: str | None, config: Config, cache: LookupCache) -> EmailMessage`
+  - `process_email(raw: bytes, *, cli_from_email: str | None, cli_from_name: str | None, config: Config, cache: LookupCache) -> EmailMessage` — note: `process_email` does not catch `ParseError` itself; it propagates from `parse_eml` straight to the caller, exactly like `AbuseLookupError` already does from `find_abuse_contact`. No code change to `pipeline.py`'s body is needed for this — callers (Tasks 10, 11, 15) catch it.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1533,6 +1534,7 @@ from pathlib import Path
 from eml.abuse_lookup import AbuseLookupError
 from eml.cache import LookupCache
 from eml.config import load_config
+from eml.parser import ParseError
 from eml.pipeline import ReporterAddressError, process_email
 
 
@@ -1576,7 +1578,7 @@ def main(argv: list[str] | None = None) -> int:
             config=config,
             cache=cache,
         )
-    except (ReporterAddressError, AbuseLookupError) as exc:
+    except (ParseError, ReporterAddressError, AbuseLookupError) as exc:
         print(f"eml: error: {exc}", file=sys.stderr)
         return 1
 
@@ -1589,6 +1591,8 @@ if __name__ == "__main__":
 ```
 
 Note: this step's `_read_input` calls `Path(args.path).read_bytes()` unconditionally when `args.path` is set — it doesn't yet check whether `path` is a directory. Task 11 adds that check as a branch in `main()`, ahead of `_read_input`, so a directory never reaches this function once Task 11 lands. Until then, pointing this build at a directory raises `IsADirectoryError`, which is fine: no test in this task exercises that case.
+
+**Amended after Task 2's review:** `parse_eml` (Task 2) wraps failures from the underlying `eml_parser` library in a new `ParseError` exception (`eml/parser.py`), per spec §12's "Malformed / unparseable `.eml` input" requirement. `ParseError` is caught here alongside `ReporterAddressError`/`AbuseLookupError` so malformed input produces a clean `eml: error: ...` message instead of a raw traceback.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -1685,6 +1689,7 @@ from pathlib import Path
 from eml.abuse_lookup import AbuseLookupError
 from eml.cache import LookupCache
 from eml.config import Config, load_config
+from eml.parser import ParseError
 from eml.pipeline import ReporterAddressError, process_email
 
 
@@ -1741,7 +1746,7 @@ def _run_batch(
                 config=config,
                 cache=cache,
             )
-        except (ReporterAddressError, AbuseLookupError, OSError) as exc:
+        except (ParseError, ReporterAddressError, AbuseLookupError, OSError) as exc:
             print(f"eml: FAILED {eml_file.name}: {exc}", file=sys.stderr)
             failures += 1
             continue
@@ -1775,7 +1780,7 @@ def main(argv: list[str] | None = None) -> int:
             config=config,
             cache=cache,
         )
-    except (ReporterAddressError, AbuseLookupError) as exc:
+    except (ParseError, ReporterAddressError, AbuseLookupError) as exc:
         print(f"eml: error: {exc}", file=sys.stderr)
         return 1
 
@@ -1803,6 +1808,8 @@ Expected: no errors (fix any reported issues before continuing)
 git add eml/cli.py tests/test_cli.py
 git commit -m "Add CLI batch directory mode with per-file failure isolation"
 ```
+
+**Amended after Task 2's review:** `_run_batch`'s except clause now also catches `ParseError` (imported from `eml.parser`, added in Task 2's fix round) — a malformed `.eml` file in a batch is isolated as a per-file failure like any other, instead of crashing the whole run.
 
 ---
 
@@ -2304,6 +2311,7 @@ from eml.config import Config, load_config
 from eml.env import read_env_value
 from eml.mail_source import MailSourceError, fetch_message_source, list_message_ids
 from eml.mail_state import MailState
+from eml.parser import ParseError
 from eml.pipeline import ReporterAddressError, process_email
 
 
@@ -2367,7 +2375,7 @@ def _run_batch(
                 config=config,
                 cache=cache,
             )
-        except (ReporterAddressError, AbuseLookupError, OSError) as exc:
+        except (ParseError, ReporterAddressError, AbuseLookupError, OSError) as exc:
             print(f"eml: FAILED {eml_file.name}: {exc}", file=sys.stderr)
             failures += 1
             continue
@@ -2409,7 +2417,7 @@ def _run_mail(
                 config=config,
                 cache=cache,
             )
-        except (MailSourceError, ReporterAddressError, AbuseLookupError) as exc:
+        except (ParseError, MailSourceError, ReporterAddressError, AbuseLookupError) as exc:
             print(f"eml: FAILED {message_id}: {exc}", file=sys.stderr)
             failures += 1
             continue
@@ -2458,7 +2466,7 @@ def main(argv: list[str] | None = None) -> int:
             config=config,
             cache=cache,
         )
-    except (ReporterAddressError, AbuseLookupError) as exc:
+    except (ParseError, ReporterAddressError, AbuseLookupError) as exc:
         print(f"eml: error: {exc}", file=sys.stderr)
         return 1
 
@@ -2486,6 +2494,8 @@ Expected: no errors (fix any reported issues before continuing)
 git add eml/cli.py tests/test_cli.py
 git commit -m "Add CLI Mail.app mode with per-account/mbox delta tracking"
 ```
+
+**Amended after Task 2's review:** both `_run_batch` and `_run_mail`'s except clauses, and `main()`'s single-file except clause, now also catch `ParseError` (imported from `eml.parser`), so a malformed message from any input source produces a clean per-message failure instead of crashing the run.
 
 ---
 
