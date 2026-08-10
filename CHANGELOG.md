@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Report `Message-ID` now uses the reporter's own email domain instead of `socket.getfqdn()`, which could resolve to a nonsense reverse-DNS string (e.g. an `.ip6.arpa` address) on machines without a real FQDN configured.
+
 ## [0.1.0] - 2026-08-09
 
 ### Added

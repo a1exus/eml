@@ -59,7 +59,8 @@ def build_report(
     report["To"] = to_header
     report["Cc"] = from_header
     report["Date"] = formatdate(localtime=True)
-    report["Message-ID"] = make_msgid()
+    msgid_domain = reporter_email.split("@", 1)[1] if "@" in reporter_email else None
+    report["Message-ID"] = make_msgid(domain=msgid_domain)
     origin_label = origin_ip or "(unknown origin IP)"
     subject_snippet = _sanitize_header_value((parsed.subject or "(no subject)")[:60])
     report["Subject"] = (

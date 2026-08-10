@@ -56,6 +56,7 @@ def test_report_has_date_and_message_id_headers():
     assert report["Date"]
     assert report["Message-ID"]
     assert report["Message-ID"].startswith("<") and report["Message-ID"].endswith(">")
+    assert report["Message-ID"].endswith("@gmail.com>")
 
 
 def test_report_body_names_the_matching_received_hop():

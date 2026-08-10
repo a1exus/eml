@@ -18,14 +18,18 @@ make install
 
 This creates a `.venv/` and installs the package editable, along with `pytest`/`ruff` for development. Requires Python ≥3.11.
 
+`eml` is now available as `.venv/bin/eml`, or `eml` directly if you activate the venv (`source .venv/bin/activate`). Without activating, run it as a module instead: `.venv/bin/python -m eml.cli`.
+
 ## Usage
 
 ```bash
 # A single spam file — report printed to stdout
 eml spam.eml
 
-# From a clipboard/pipe
+# From a clipboard/pipe (e.g. paste a spam email out of Mail.app first)
 pbpaste | eml
+# ...or without activating the venv:
+pbpaste | .venv/bin/python -m eml.cli
 
 # A whole directory — one <stem>.report.eml written next to each input
 eml ./junk-mail/
