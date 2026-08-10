@@ -18,7 +18,7 @@ make install
 
 This creates a `.venv/` and installs the package editable, along with `pytest`/`ruff` for development. Requires Python ≥3.11.
 
-`eml` is now available as `.venv/bin/eml`, or `eml` directly if you activate the venv (`source .venv/bin/activate`). Without activating, run it as a module instead: `.venv/bin/python -m eml.cli`.
+`eml` is now available as `.venv/bin/eml`, or `eml` directly if you activate the venv (`source .venv/bin/activate`). Without activating, run it as a module instead: `.venv/bin/python -m eml` (or the equivalent `-m eml.cli` — both work).
 
 ## Usage
 
@@ -29,7 +29,7 @@ eml spam.eml
 # From a clipboard/pipe (e.g. paste a spam email out of Mail.app first)
 pbpaste | eml
 # ...or without activating the venv:
-pbpaste | .venv/bin/python -m eml.cli
+pbpaste | .venv/bin/python -m eml
 
 # A whole directory — one <stem>.report.eml written next to each input
 eml ./junk-mail/
@@ -54,11 +54,29 @@ from_email = "you@example.com"
 
 ## Sending the reports
 
+`eml` never sends mail — every report is a complete, standalone RFC822 message with real `To:`/`Cc:`/`From:` headers already set, so any standard MTA-facing tool can send it as-is. `sendmail -t` reads the recipient list straight out of those headers (that's what `-t` means); `msmtp -t` works the same way. **Review a report before sending it** — it contains a real legal-action warning.
+
+**Single file / stdin mode** (report goes to stdout — pipe it straight in, or save it first to look it over):
+
 ```bash
+eml spam.eml | sendmail -t
+# or, to review before sending:
+eml spam.eml > report.eml && less report.eml && sendmail -t < report.eml
+```
+
+**Batch mode** (one `.report.eml` per input, written next to it or into `--output-dir`):
+
+```bash
+for f in ./junk-mail/*.report.eml; do sendmail -t < "$f"; done
+# or, from a separate --output-dir:
 for f in ./reports/*.report.eml; do sendmail -t < "$f"; done
 ```
 
-Every generated report is valid, complete RFC822 — no `eml`-specific sending step needed.
+**`--mail` mode** (reports land in the current directory, named `<mail-id>.report.eml`):
+
+```bash
+for f in ./*.report.eml; do sendmail -t < "$f"; done
+```
 
 ## Development
 

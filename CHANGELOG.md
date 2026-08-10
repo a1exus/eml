@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `eml/__main__.py` so `python -m eml` works directly, not just `python -m eml.cli`.
+- README: documented `sendmail -t`/`msmtp -t` usage for all three input modes (single-file/stdin, batch, `--mail`), not just batch.
+
 ### Fixed
 
 - Report `Message-ID` now uses the reporter's own email domain instead of `socket.getfqdn()`, which could resolve to a nonsense reverse-DNS string (e.g. an `.ip6.arpa` address) on machines without a real FQDN configured.
