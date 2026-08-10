@@ -44,3 +44,15 @@ def test_set_persists_across_instances(tmp_path):
     reopened = LookupCache(path)
     entry = reopened.get("shady-domain.example")
     assert entry.contact == "abuse@shady-domain.example"
+
+
+def test_negative_result_round_trips_through_cache(tmp_path):
+    path = tmp_path / "lookups.json"
+    cache = LookupCache(path)
+    cache.set("no-contact.example", None, "whois")
+
+    entry = LookupCache(path).get("no-contact.example")
+
+    assert entry is not None
+    assert entry.contact is None
+    assert entry.source == "whois"
