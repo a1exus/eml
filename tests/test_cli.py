@@ -66,3 +66,54 @@ def test_reporter_address_error_exits_nonzero_with_message(capsys):
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "error" in captured.err.lower()
+
+
+def test_batch_mode_writes_reports_next_to_inputs_by_default(tmp_path, capsys):
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "spam1.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
+    (input_dir / "spam2.eml").write_bytes((FIXTURES / "no_x_original_to.eml").read_bytes())
+
+    exit_code = cli.main([str(input_dir)])
+
+    assert exit_code == 0
+    assert (input_dir / "spam1.report.eml").exists()
+    assert (input_dir / "spam2.report.eml").exists()
+    captured = capsys.readouterr()
+    assert "processed 2/2" in captured.out
+
+
+def test_batch_mode_output_dir_override(tmp_path, capsys):
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "spam1.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
+    output_dir = tmp_path / "out"
+
+    exit_code = cli.main([str(input_dir), "--output-dir", str(output_dir)])
+
+    assert exit_code == 0
+    assert (output_dir / "spam1.report.eml").exists()
+    assert not (input_dir / "spam1.report.eml").exists()
+
+
+def test_batch_mode_isolates_per_file_failures(tmp_path, capsys):
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "good.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
+    (input_dir / "bad.eml").write_bytes((FIXTURES / "no_recipient_headers.eml").read_bytes())
+
+    exit_code = cli.main([str(input_dir)])
+
+    assert exit_code == 1
+    assert (input_dir / "good.report.eml").exists()
+    assert not (input_dir / "bad.report.eml").exists()
+    captured = capsys.readouterr()
+    assert "FAILED bad.eml" in captured.err
+    assert "processed 1/2" in captured.out
+
+
+def test_batch_mode_empty_directory_errors(tmp_path):
+    input_dir = tmp_path / "empty"
+    input_dir.mkdir()
+    exit_code = cli.main([str(input_dir)])
+    assert exit_code == 1
