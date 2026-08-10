@@ -54,11 +54,17 @@ into any standard Unix mail-sending tool (see §8).
 
 | Invocation | Mode |
 |---|---|
-| `eml file.eml` | Single file, positional arg |
-| `pbpaste \| eml` | Single file from stdin (no positional arg; stdin is piped/non-tty) |
-| `eml -d folder/` | Batch — every `*.eml` in `folder/` |
+| `eml file.eml` | Single file — `PATH` is a file |
+| `pbpaste \| eml` | Single file from stdin (no `PATH`; stdin is piped/non-tty) |
+| `eml folder/` | Batch — `PATH` is a directory; every `*.eml` in it |
 | `eml --mail [--account ACCOUNT] [--mbox Junk]` | Pull new messages from a Mail.app mailbox (see §10) |
-| `eml` (no args, stdin is a tty) | Usage error |
+| `eml` (no `PATH`, no `--mail`, stdin is a tty) | Usage error |
+
+There's a single optional positional `PATH` argument, not a `-d`/`--dir`
+flag — `cli.py` checks `Path(PATH).is_dir()` vs `.is_file()` and dispatches
+accordingly, so `eml file.eml` and `eml folder/` just work without the
+caller having to say which kind of path it is. `PATH` and `--mail` are
+mutually exclusive (argparse errors if both are given).
 
 Single-file and stdin modes are equivalent once the raw bytes are in hand —
 both feed the same one-message pipeline. Batch and Mail.app mode run that
@@ -263,8 +269,8 @@ EML_MAIL_ACCOUNT=BIZ
 
 **CLI:**
 ```
-eml [FILE]                  Single file (positional) or stdin if omitted and piped
-eml -d, --dir DIR           Batch mode: process every *.eml in DIR
+eml [PATH]                  A file (single mode) or a directory (batch mode);
+                             stdin is used if PATH is omitted and piped
 eml --output-dir DIR        Batch mode output location (default: next to each input)
 eml --mail                  Pull new messages from a Mail.app mailbox
 eml --account ACCOUNT       Mail.app account (overrides EML_MAIL_ACCOUNT in .env)
@@ -282,7 +288,10 @@ Every failure mode names what was attempted and what's missing:
 - No abuse contact found (both RDAP and WHOIS fallback exhausted, after
   retries).
 - No reporter address available (CLI, config, and auto-detect all empty).
-- No `stdin` and no file/dir/`--mail` argument (usage error, non-zero exit).
+- No `stdin` and no `PATH`/`--mail` argument (usage error, non-zero exit).
+- `PATH` given that is neither a file nor a directory (e.g. a broken
+  symlink, device file), or that doesn't exist.
+- `PATH` and `--mail` given together (usage error, non-zero exit).
 - `--mail` used with no `--account` and no `EML_MAIL_ACCOUNT` in `.env`.
 - `--mail` given an account or mailbox Mail.app doesn't recognize (the
   underlying `osascript` error is surfaced, wrapped with context).
