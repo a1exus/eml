@@ -4,22 +4,26 @@
 
 **Goal:** Build the `eml` Python CLI that parses `.eml` files, identifies the spam's true relay origin and abuse contact, and prints/writes (never sends) a CAN-SPAM abuse report.
 
-**Architecture:** A small package of single-responsibility modules (`parser` → `relay`/`recipient` → `abuse_lookup` → `report`) wired together by a pure `pipeline.process_email()` function, which `cli.py` calls for single-file, stdin, and batch-directory invocations. Every module that touches the outside world (RDAP/WHOIS, filesystem cache) is isolated so the rest can be tested without network access.
+**Architecture:** A small package of single-responsibility modules (`parser` → `relay`/`recipient` → `abuse_lookup` → `report`) wired together by a pure `pipeline.process_email()` function, which `cli.py` calls for single-file, stdin, batch-directory, and Mail.app invocations. Every module that touches the outside world (RDAP/WHOIS, filesystem cache, Mail.app via AppleScript) is isolated so the rest can be tested without network access or a running Mail.app.
 
-**Tech Stack:** Python ≥3.11, `eml_parser` (parsing), `ipwhois` (RDAP), `python-whois` (WHOIS fallback), stdlib `email.message.EmailMessage` (report MIME composition), `tomllib` (stdlib, config), pytest, ruff.
+**Tech Stack:** Python ≥3.11, `eml_parser` (parsing), `ipwhois` (RDAP), `python-whois` (WHOIS fallback), stdlib `email.message.EmailMessage` (report MIME composition), `tomllib` (stdlib, config), macOS `osascript` (system binary, drives Mail.app — not a Python dependency), pytest, ruff.
 
 ## Global Constraints
 
 - Spec: `/Users/alexus/opt/eml/eml.md`. Every value below is copied verbatim from it.
 - Tool/package name is `eml` (not `eml_parser`, not `eml_report`).
-- Dry-run only — the tool never sends mail via SMTP.
-- Third-party parse/lookup libraries: `eml_parser`, `ipwhois`, `python-whois` — no others.
+- Dry-run only, always — the tool never sends mail via SMTP. Reports are standalone RFC822 `.eml` files meant to be handed to `sendmail -t` / `msmtp -t` by the user; no SMTP client code is ever added to this tool.
+- Third-party parse/lookup libraries: `eml_parser`, `ipwhois`, `python-whois` — no others. `.env` reading (`EML_MAIL_ACCOUNT`) is a hand-rolled reader, not a new dependency.
+- CLI has one optional positional `PATH` argument, not a `-d`/`--dir` flag — `Path(PATH).is_dir()` vs `.is_file()` decides single-file vs batch mode. `PATH` and `--mail` are mutually exclusive (usage error, exit code 2, if both given).
 - Reporter address precedence: `--from-email`/`--from-name` CLI flags → `~/.config/eml/config.toml` → auto-detected from parsed eml headers in order `X-Original-To` → `Delivered-To` → `To`.
 - Abuse contact lookup: RDAP (IP) first, WHOIS domain fallback (`abuse@<domain>` convention if WHOIS has nothing) second.
 - Lookup cache: `~/.cache/eml/lookups.json`, TTL 7 days (hardcoded), keyed by IP/domain.
 - Rate limiting: 1s fixed delay between distinct outbound RDAP/WHOIS calls (cache hits skip it); exponential backoff (2s → 4s → 8s) up to 3 retries on failure. Hardcoded, no CLI flags.
-- Batch mode output: one file per input in `--output-dir` (default `./reports/`), named `<input-stem>.report.eml`. Per-file failures are isolated (batch continues; tool exits non-zero if any file failed).
+- Batch mode output: one file per input, written **next to its input** by default (same directory), named `<input-stem>.report.eml`. `--output-dir DIR` overrides the destination. Per-file failures are isolated (batch continues; tool exits non-zero if any file failed).
 - Single-file/stdin mode: report printed to stdout via `EmailMessage.as_string()`.
+- Mail.app mode (`--mail`): `--account` flag or `EML_MAIL_ACCOUNT` in `.env` (cwd-relative; flag wins if both set) → required, no other default. `--mbox` defaults to `"Junk"`. One report per new message, named `<mail-id>.report.eml`, written to the current working directory.
+- Mail.app delta tracking: `~/.cache/eml/mail_state.json` keyed by `"<account>/<mbox>"` → list of already-processed message ids (not a date cutoff). State is written incrementally after each success, so a failed message is never marked processed and is retried automatically on the next run.
+- `osascript` always appends exactly one trailing newline to a script's returned stdout, regardless of the content — strip it with `str.removesuffix("\n")`, never `.rstrip("\n")` (which would eat real trailing newlines from the message content too). See Task 14.
 - Original `.eml` is attached to the report as a `message/rfc822` MIME part (must use a parsed `Message` object, not raw bytes — see Task 8 note).
 - CAN-SPAM paragraph and legal-warning paragraph are static boilerplate (see Task 8 for exact text) — no per-email violation detection.
 
@@ -38,21 +42,30 @@ eml/                        (project root — already exists, contains eml.md + 
 │   ├── relay.py             # ParsedEmail.received -> originating public IP
 │   ├── recipient.py         # ParsedEmail -> auto-detected reporter address
 │   ├── config.py            # ~/.config/eml/config.toml -> Config
+│   ├── env.py                # tiny .env reader -> EML_MAIL_ACCOUNT
 │   ├── cache.py              # ~/.cache/eml/lookups.json persistent TTL cache
 │   ├── abuse_lookup.py       # RDAP + WHOIS + cache + throttle/backoff -> AbuseContact
 │   ├── report.py             # ParsedEmail + AbuseContact -> EmailMessage
 │   ├── pipeline.py           # process_email(): wires everything together
-│   └── cli.py                # argparse; single/stdin/batch dispatch
+│   ├── mail_state.py          # ~/.cache/eml/mail_state.json processed-id tracking
+│   ├── mail_source.py         # talks to Mail.app via osascript
+│   ├── applescript/
+│   │   ├── list_ids.applescript      # account, mbox -> comma-separated message ids
+│   │   └── get_source.applescript    # account, mbox, id -> raw RFC822 source
+│   └── cli.py                 # argparse; single/stdin/batch/mail dispatch
 └── tests/
     ├── fixtures/*.eml
     ├── test_parser.py
     ├── test_relay.py
     ├── test_recipient.py
     ├── test_config.py
+    ├── test_env.py
     ├── test_cache.py
     ├── test_abuse_lookup.py
     ├── test_report.py
     ├── test_pipeline.py
+    ├── test_mail_state.py
+    ├── test_mail_source.py
     └── test_cli.py
 ```
 
@@ -1527,18 +1540,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eml", description="Generate CAN-SPAM abuse reports from .eml files."
     )
-    parser.add_argument("file", nargs="?", help="Path to a .eml file. Omit to read from stdin.")
+    parser.add_argument(
+        "path",
+        nargs="?",
+        metavar="PATH",
+        help="A .eml file (single mode) or a directory of .eml files (batch mode). "
+        "Omit to read a single message from stdin.",
+    )
     parser.add_argument("--from-email", help="Override the reporter From:/Cc: address.")
     parser.add_argument("--from-name", help="Override the reporter display name.")
     return parser
 
 
 def _read_input(args: argparse.Namespace, parser: argparse.ArgumentParser) -> bytes:
-    if args.file:
-        return Path(args.file).read_bytes()
+    if args.path:
+        return Path(args.path).read_bytes()
     if not sys.stdin.isatty():
         return sys.stdin.buffer.read()
-    parser.error("no input: provide a FILE or pipe .eml content via stdin")
+    parser.error("no input: provide a PATH or pipe .eml content via stdin")
     raise AssertionError("unreachable")  # parser.error() always exits
 
 
@@ -1569,6 +1588,8 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
+Note: this step's `_read_input` calls `Path(args.path).read_bytes()` unconditionally when `args.path` is set — it doesn't yet check whether `path` is a directory. Task 11 adds that check as a branch in `main()`, ahead of `_read_input`, so a directory never reaches this function once Task 11 lands. Until then, pointing this build at a directory raises `IsADirectoryError`, which is fine: no test in this task exercises that case.
+
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_cli.py -v`
@@ -1586,7 +1607,7 @@ git commit -m "Add CLI single-file and stdin modes"
 ## Task 11: CLI — batch directory mode
 
 **Files:**
-- Modify: `eml/cli.py` (add `-d/--dir`, `--output-dir` flags; add `_run_batch`; branch in `main()`)
+- Modify: `eml/cli.py` (add `--output-dir`; add `_run_batch`; add a directory-detection branch in `main()`)
 - Modify: `tests/test_cli.py` (append batch-mode tests)
 
 **Interfaces:**
@@ -1596,20 +1617,32 @@ git commit -m "Add CLI single-file and stdin modes"
 - [ ] **Step 1: Append the failing tests to `tests/test_cli.py`**
 
 ```python
-def test_batch_mode_writes_one_report_per_input(tmp_path, capsys):
+def test_batch_mode_writes_reports_next_to_inputs_by_default(tmp_path, capsys):
     input_dir = tmp_path / "spam"
     input_dir.mkdir()
     (input_dir / "spam1.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
     (input_dir / "spam2.eml").write_bytes((FIXTURES / "no_x_original_to.eml").read_bytes())
+
+    exit_code = cli.main([str(input_dir)])
+
+    assert exit_code == 0
+    assert (input_dir / "spam1.report.eml").exists()
+    assert (input_dir / "spam2.report.eml").exists()
+    captured = capsys.readouterr()
+    assert "processed 2/2" in captured.out
+
+
+def test_batch_mode_output_dir_override(tmp_path, capsys):
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "spam1.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
     output_dir = tmp_path / "out"
 
-    exit_code = cli.main(["-d", str(input_dir), "--output-dir", str(output_dir)])
+    exit_code = cli.main([str(input_dir), "--output-dir", str(output_dir)])
 
     assert exit_code == 0
     assert (output_dir / "spam1.report.eml").exists()
-    assert (output_dir / "spam2.report.eml").exists()
-    captured = capsys.readouterr()
-    assert "processed 2/2" in captured.out
+    assert not (input_dir / "spam1.report.eml").exists()
 
 
 def test_batch_mode_isolates_per_file_failures(tmp_path, capsys):
@@ -1617,13 +1650,12 @@ def test_batch_mode_isolates_per_file_failures(tmp_path, capsys):
     input_dir.mkdir()
     (input_dir / "good.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
     (input_dir / "bad.eml").write_bytes((FIXTURES / "no_recipient_headers.eml").read_bytes())
-    output_dir = tmp_path / "out"
 
-    exit_code = cli.main(["-d", str(input_dir), "--output-dir", str(output_dir)])
+    exit_code = cli.main([str(input_dir)])
 
     assert exit_code == 1
-    assert (output_dir / "good.report.eml").exists()
-    assert not (output_dir / "bad.report.eml").exists()
+    assert (input_dir / "good.report.eml").exists()
+    assert not (input_dir / "bad.report.eml").exists()
     captured = capsys.readouterr()
     assert "FAILED bad.eml" in captured.err
     assert "processed 1/2" in captured.out
@@ -1632,14 +1664,14 @@ def test_batch_mode_isolates_per_file_failures(tmp_path, capsys):
 def test_batch_mode_empty_directory_errors(tmp_path):
     input_dir = tmp_path / "empty"
     input_dir.mkdir()
-    exit_code = cli.main(["-d", str(input_dir)])
+    exit_code = cli.main([str(input_dir)])
     assert exit_code == 1
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `.venv/bin/python -m pytest tests/test_cli.py -v`
-Expected: FAIL — `error: unrecognized arguments: -d ...` (3 new tests fail)
+Expected: FAIL — `error: unrecognized arguments: --output-dir ...` / `IsADirectoryError` (4 new tests fail)
 
 - [ ] **Step 3: Replace `eml/cli.py` with the batch-mode-aware version**
 
@@ -1660,14 +1692,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eml", description="Generate CAN-SPAM abuse reports from .eml files."
     )
-    parser.add_argument("file", nargs="?", help="Path to a .eml file. Omit to read from stdin.")
     parser.add_argument(
-        "-d", "--dir", help="Process every *.eml file in this directory (batch mode)."
+        "path",
+        nargs="?",
+        metavar="PATH",
+        help="A .eml file (single mode) or a directory of .eml files (batch mode). "
+        "Omit to read a single message from stdin.",
     )
     parser.add_argument(
         "--output-dir",
-        default="reports",
-        help="Batch mode output directory (default: ./reports).",
+        help="Batch mode output directory (default: next to each input).",
     )
     parser.add_argument("--from-email", help="Override the reporter From:/Cc: address.")
     parser.add_argument("--from-name", help="Override the reporter display name.")
@@ -1675,11 +1709,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _read_input(args: argparse.Namespace, parser: argparse.ArgumentParser) -> bytes:
-    if args.file:
-        return Path(args.file).read_bytes()
+    if args.path:
+        return Path(args.path).read_bytes()
     if not sys.stdin.isatty():
         return sys.stdin.buffer.read()
-    parser.error("no input: provide a FILE, a directory (-d/--dir), or pipe .eml content via stdin")
+    parser.error("no input: provide a PATH or pipe .eml content via stdin")
     raise AssertionError("unreachable")  # parser.error() always exits
 
 
@@ -1727,8 +1761,10 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config()
     cache = LookupCache()
 
-    if args.dir:
-        return _run_batch(Path(args.dir), Path(args.output_dir), args, config, cache)
+    if args.path and Path(args.path).is_dir():
+        input_dir = Path(args.path)
+        output_dir = Path(args.output_dir) if args.output_dir else input_dir
+        return _run_batch(input_dir, output_dir, args, config, cache)
 
     raw = _read_input(args, parser)
     try:
@@ -1754,7 +1790,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the full test suite**
 
 Run: `.venv/bin/python -m pytest -v`
-Expected: PASS (all tests across every module, including the 3 new batch-mode tests)
+Expected: PASS (all tests across every module, including the 4 new batch-mode tests)
 
 - [ ] **Step 5: Run lint**
 
@@ -1770,23 +1806,707 @@ git commit -m "Add CLI batch directory mode with per-file failure isolation"
 
 ---
 
+## Task 12: `.env` reader (`env.py`)
+
+**Files:**
+- Create: `eml/env.py`
+- Test: `tests/test_env.py`
+
+**Interfaces:**
+- Produces: `DEFAULT_ENV_PATH: Path` (= `Path(".env")`, i.e. cwd-relative), `read_env_value(key: str, path: Path = DEFAULT_ENV_PATH) -> str | None`
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+from eml.env import read_env_value
+
+
+def test_reads_matching_key(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("EML_MAIL_ACCOUNT=BIZ\nOTHER=value\n")
+    assert read_env_value("EML_MAIL_ACCOUNT", env_path) == "BIZ"
+
+
+def test_returns_none_for_missing_key(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=value\n")
+    assert read_env_value("EML_MAIL_ACCOUNT", env_path) is None
+
+
+def test_returns_none_when_file_missing(tmp_path):
+    assert read_env_value("EML_MAIL_ACCOUNT", tmp_path / "does-not-exist.env") is None
+
+
+def test_ignores_comments_and_blank_lines(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("# comment\n\nEML_MAIL_ACCOUNT=BIZ\n")
+    assert read_env_value("EML_MAIL_ACCOUNT", env_path) == "BIZ"
+
+
+def test_strips_surrounding_quotes(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text('EML_MAIL_ACCOUNT="BIZ"\n')
+    assert read_env_value("EML_MAIL_ACCOUNT", env_path) == "BIZ"
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `.venv/bin/python -m pytest tests/test_env.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'eml.env'`
+
+- [ ] **Step 3: Implement `eml/env.py`**
+
+```python
+from __future__ import annotations
+
+from pathlib import Path
+
+DEFAULT_ENV_PATH = Path(".env")
+
+
+def read_env_value(key: str, path: Path = DEFAULT_ENV_PATH) -> str | None:
+    try:
+        lines = path.read_text().splitlines()
+    except (FileNotFoundError, OSError):
+        return None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        found_key, _, value = stripped.partition("=")
+        if found_key.strip() == key:
+            return value.strip().strip('"').strip("'")
+    return None
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `.venv/bin/python -m pytest tests/test_env.py -v`
+Expected: PASS (5 tests)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add eml/env.py tests/test_env.py
+git commit -m "Add minimal .env reader for EML_MAIL_ACCOUNT"
+```
+
+---
+
+## Task 13: Mail.app delta tracking (`mail_state.py`)
+
+**Files:**
+- Create: `eml/mail_state.py`
+- Test: `tests/test_mail_state.py`
+
+**Interfaces:**
+- Produces: `DEFAULT_STATE_PATH: Path` (= `~/.cache/eml/mail_state.json`), `MailState(path: Path = DEFAULT_STATE_PATH)` with `.processed_ids(account: str, mbox: str) -> set[str]` and `.mark_processed(account: str, mbox: str, message_id: str) -> None`
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+from eml.mail_state import MailState
+
+
+def test_no_state_file_returns_empty_set(tmp_path):
+    state = MailState(tmp_path / "mail_state.json")
+    assert state.processed_ids("BIZ", "Junk") == set()
+
+
+def test_mark_processed_then_processed_ids_includes_it(tmp_path):
+    state = MailState(tmp_path / "mail_state.json")
+    state.mark_processed("BIZ", "Junk", "683588")
+    assert state.processed_ids("BIZ", "Junk") == {"683588"}
+
+
+def test_state_persists_across_instances(tmp_path):
+    path = tmp_path / "mail_state.json"
+    MailState(path).mark_processed("BIZ", "Junk", "683588")
+    reopened = MailState(path)
+    assert reopened.processed_ids("BIZ", "Junk") == {"683588"}
+
+
+def test_different_account_mbox_keys_are_isolated(tmp_path):
+    path = tmp_path / "mail_state.json"
+    state = MailState(path)
+    state.mark_processed("BIZ", "Junk", "683588")
+    state.mark_processed("BIZ", "INBOX", "683574")
+    assert state.processed_ids("BIZ", "Junk") == {"683588"}
+    assert state.processed_ids("BIZ", "INBOX") == {"683574"}
+
+
+def test_marking_same_id_twice_is_idempotent(tmp_path):
+    state = MailState(tmp_path / "mail_state.json")
+    state.mark_processed("BIZ", "Junk", "683588")
+    state.mark_processed("BIZ", "Junk", "683588")
+    assert state.processed_ids("BIZ", "Junk") == {"683588"}
+
+
+def test_corrupt_state_file_is_treated_as_empty(tmp_path):
+    path = tmp_path / "mail_state.json"
+    path.write_text("{not valid json")
+    state = MailState(path)
+    assert state.processed_ids("BIZ", "Junk") == set()
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `.venv/bin/python -m pytest tests/test_mail_state.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'eml.mail_state'`
+
+- [ ] **Step 3: Implement `eml/mail_state.py`**
+
+```python
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+DEFAULT_STATE_PATH = Path.home() / ".cache" / "eml" / "mail_state.json"
+
+
+class MailState:
+    def __init__(self, path: Path = DEFAULT_STATE_PATH) -> None:
+        self._path = path
+        self._data: dict[str, list[str]] = self._load()
+
+    def _load(self) -> dict[str, list[str]]:
+        try:
+            return json.loads(self._path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return {}
+
+    def processed_ids(self, account: str, mbox: str) -> set[str]:
+        return set(self._data.get(f"{account}/{mbox}", []))
+
+    def mark_processed(self, account: str, mbox: str, message_id: str) -> None:
+        key = f"{account}/{mbox}"
+        ids = self._data.setdefault(key, [])
+        if message_id not in ids:
+            ids.append(message_id)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(self._data))
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `.venv/bin/python -m pytest tests/test_mail_state.py -v`
+Expected: PASS (6 tests)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add eml/mail_state.py tests/test_mail_state.py
+git commit -m "Add persistent per-mailbox processed-id tracking"
+```
+
+---
+
+## Task 14: Mail.app source (`mail_source.py` + AppleScript)
+
+**Files:**
+- Create: `eml/applescript/list_ids.applescript`
+- Create: `eml/applescript/get_source.applescript`
+- Create: `eml/mail_source.py`
+- Test: `tests/test_mail_source.py`
+
+**Interfaces:**
+- Produces: `MailSourceError(Exception)`, `list_message_ids(account: str, mbox: str) -> list[str]`, `fetch_message_source(account: str, mbox: str, message_id: str) -> bytes`
+
+**Verified behavior this task relies on** (checked live against a real Mail.app account/mailbox during design, not assumed):
+- `osascript <script> ACCOUNT MBOX [ID]` — invoking a `.applescript` file with positional args via `on run argv` works cleanly; inline `-e` scripts hit AppleScript syntax/quoting issues that the file form avoids.
+- `messages of (mailbox MBOX of account ACCOUNT)` — the correct way to fetch all messages in a mailbox; the `id` property is confirmed unique across mailboxes *and* accounts on the same machine (checked BIZ/Junk vs BIZ/INBOX vs iCloud/INBOX — disjoint ranges).
+- `messages of targetBox whose id is targetId` then `item 1 of ...` — the working pattern for fetching one message by id; a direct `message id X of mailbox` chained expression hits an AppleScript coercion error.
+- `osascript` always appends exactly one trailing `\n` to whatever a script `return`s, regardless of the content — confirmed via a byte-level test with content ending in 0, 1, and 2 real trailing newlines. `str.removesuffix("\n")` is therefore correct; `.rstrip("\n")` would strip more than the one osascript added whenever the real content already ended in a newline.
+
+- [ ] **Step 1: Create `eml/applescript/list_ids.applescript`**
+
+```applescript
+on run argv
+    set acctName to item 1 of argv
+    set mboxName to item 2 of argv
+
+    tell application "Mail"
+        set targetBox to mailbox mboxName of account acctName
+        set allMsgs to every message of targetBox
+        set idList to {}
+        repeat with m in allMsgs
+            set end of idList to (id of m) as string
+        end repeat
+    end tell
+
+    set AppleScript's text item delimiters to ","
+    set idText to idList as string
+    set AppleScript's text item delimiters to ""
+    return idText
+end run
+```
+
+- [ ] **Step 2: Create `eml/applescript/get_source.applescript`**
+
+```applescript
+on run argv
+    set acctName to item 1 of argv
+    set mboxName to item 2 of argv
+    set targetId to (item 3 of argv) as integer
+
+    tell application "Mail"
+        set targetBox to mailbox mboxName of account acctName
+        set matchedMsgs to (messages of targetBox whose id is targetId)
+        set m to item 1 of matchedMsgs
+        set s to (source of m) as string
+    end tell
+
+    return s
+end run
+```
+
+- [ ] **Step 3: Write the failing tests**
+
+```python
+import subprocess
+
+import pytest
+
+from eml.mail_source import MailSourceError, fetch_message_source, list_message_ids
+
+
+def test_list_message_ids_parses_comma_separated_output(monkeypatch):
+    def fake_run(cmd, capture_output, text, check):
+        assert cmd[0] == "osascript"
+        assert cmd[2:] == ["BIZ", "Junk"]
+        return subprocess.CompletedProcess(cmd, 0, stdout="683588,683589,683590\n", stderr="")
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    assert list_message_ids("BIZ", "Junk") == ["683588", "683589", "683590"]
+
+
+def test_list_message_ids_empty_mailbox_returns_empty_list(monkeypatch):
+    def fake_run(cmd, capture_output, text, check):
+        return subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr="")
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    assert list_message_ids("BIZ", "Junk") == []
+
+
+def test_fetch_message_source_strips_exactly_one_trailing_newline(monkeypatch):
+    def fake_run(cmd, capture_output, text, check):
+        assert cmd[2:] == ["BIZ", "Junk", "683588"]
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="Subject: test\n\nBody line\n\n", stderr=""
+        )
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    result = fetch_message_source("BIZ", "Junk", "683588")
+    assert result == b"Subject: test\n\nBody line\n"
+
+
+def test_fetch_message_source_returns_bytes_for_no_trailing_newline_content(monkeypatch):
+    def fake_run(cmd, capture_output, text, check):
+        return subprocess.CompletedProcess(cmd, 0, stdout="no-trailing-newline\n", stderr="")
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    assert fetch_message_source("BIZ", "Junk", "1") == b"no-trailing-newline"
+
+
+def test_raises_mail_source_error_on_nonzero_exit(monkeypatch):
+    def fake_run(cmd, capture_output, text, check):
+        raise subprocess.CalledProcessError(
+            1, cmd, output="", stderr='Mail got an error: Can’t get account "NoSuchAccount".'
+        )
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    with pytest.raises(MailSourceError, match="NoSuchAccount"):
+        list_message_ids("NoSuchAccount", "Junk")
+```
+
+- [ ] **Step 4: Run tests to verify they fail**
+
+Run: `.venv/bin/python -m pytest tests/test_mail_source.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'eml.mail_source'`
+
+- [ ] **Step 5: Implement `eml/mail_source.py`**
+
+```python
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).parent / "applescript"
+
+
+class MailSourceError(Exception):
+    """Raised when Mail.app can't be reached or the account/mailbox is invalid."""
+
+
+def _run_osascript(script_name: str, *args: str) -> str:
+    script_path = SCRIPTS_DIR / script_name
+    try:
+        result = subprocess.run(
+            ["osascript", str(script_path), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise MailSourceError(exc.stderr.strip() or str(exc)) from exc
+    return result.stdout.removesuffix("\n")
+
+
+def list_message_ids(account: str, mbox: str) -> list[str]:
+    output = _run_osascript("list_ids.applescript", account, mbox)
+    if not output:
+        return []
+    return output.split(",")
+
+
+def fetch_message_source(account: str, mbox: str, message_id: str) -> bytes:
+    output = _run_osascript("get_source.applescript", account, mbox, message_id)
+    return output.encode("utf-8")
+```
+
+- [ ] **Step 6: Run tests to verify they pass**
+
+Run: `.venv/bin/python -m pytest tests/test_mail_source.py -v`
+Expected: PASS (5 tests)
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add eml/applescript/list_ids.applescript eml/applescript/get_source.applescript eml/mail_source.py tests/test_mail_source.py
+git commit -m "Add Mail.app source via AppleScript (list ids, fetch source)"
+```
+
+---
+
+## Task 15: CLI — Mail.app mode
+
+**Files:**
+- Modify: `eml/cli.py` (add `--mail`, `--account`, `--mbox`; add `_run_mail`; branch in `main()`; usage error when `PATH` and `--mail` are both given)
+- Modify: `tests/test_cli.py` (append Mail.app-mode tests)
+
+**Interfaces:**
+- Consumes: `read_env_value` (Task 12), `MailState` (Task 13), `MailSourceError`/`list_message_ids`/`fetch_message_source` (Task 14), everything from Tasks 10–11
+- Produces: `_run_mail(account: str, mbox: str, args: argparse.Namespace, config: Config, cache: LookupCache) -> int`
+
+- [ ] **Step 1: Append the failing tests to `tests/test_cli.py`**
+
+```python
+from eml.mail_state import MailState
+
+
+@pytest.fixture(autouse=True)
+def _isolated_mail_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "MailState", lambda: MailState(tmp_path / "mail_state.json"))
+
+
+def test_mail_mode_processes_new_messages(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: ["1", "2"])
+    monkeypatch.setattr(
+        cli,
+        "fetch_message_source",
+        lambda account, mbox, message_id: (FIXTURES / "normal.eml").read_bytes(),
+    )
+
+    exit_code = cli.main(["--mail", "--account", "BIZ", "--mbox", "Junk"])
+
+    assert exit_code == 0
+    assert (tmp_path / "1.report.eml").exists()
+    assert (tmp_path / "2.report.eml").exists()
+    captured = capsys.readouterr()
+    assert "processed 2/2" in captured.out
+
+
+def test_mail_mode_skips_already_processed_ids(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "MailState", lambda: MailState(tmp_path / "mail_state.json"))
+    MailState(tmp_path / "mail_state.json").mark_processed("BIZ", "Junk", "1")
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: ["1", "2"])
+    monkeypatch.setattr(
+        cli,
+        "fetch_message_source",
+        lambda account, mbox, message_id: (FIXTURES / "normal.eml").read_bytes(),
+    )
+
+    exit_code = cli.main(["--mail", "--account", "BIZ", "--mbox", "Junk"])
+
+    assert exit_code == 0
+    assert not (tmp_path / "1.report.eml").exists()
+    assert (tmp_path / "2.report.eml").exists()
+
+
+def test_mail_mode_failed_message_is_not_marked_processed(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: ["1"])
+    monkeypatch.setattr(
+        cli,
+        "fetch_message_source",
+        lambda account, mbox, message_id: (FIXTURES / "no_recipient_headers.eml").read_bytes(),
+    )
+
+    exit_code = cli.main(["--mail", "--account", "BIZ", "--mbox", "Junk"])
+
+    assert exit_code == 1
+    state = MailState(tmp_path / "mail_state.json")
+    assert state.processed_ids("BIZ", "Junk") == set()
+
+
+def test_mail_mode_requires_account_via_flag_or_env(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "read_env_value", lambda key: None)
+
+    exit_code = cli.main(["--mail"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "--account" in captured.err
+
+
+def test_mail_mode_falls_back_to_env_account(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        cli, "read_env_value", lambda key: "BIZ" if key == "EML_MAIL_ACCOUNT" else None
+    )
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: [])
+
+    exit_code = cli.main(["--mail"])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "no new messages" in captured.out
+
+
+def test_path_and_mail_together_is_usage_error():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--mail", str(FIXTURES / "normal.eml")])
+    assert exc_info.value.code == 2
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `.venv/bin/python -m pytest tests/test_cli.py -v`
+Expected: FAIL — `error: unrecognized arguments: --mail ...` (6 new tests fail)
+
+- [ ] **Step 3: Replace `eml/cli.py` with the Mail.app-mode-aware version**
+
+```python
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from eml.abuse_lookup import AbuseLookupError
+from eml.cache import LookupCache
+from eml.config import Config, load_config
+from eml.env import read_env_value
+from eml.mail_source import MailSourceError, fetch_message_source, list_message_ids
+from eml.mail_state import MailState
+from eml.pipeline import ReporterAddressError, process_email
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="eml", description="Generate CAN-SPAM abuse reports from .eml files."
+    )
+    parser.add_argument(
+        "path",
+        nargs="?",
+        metavar="PATH",
+        help="A .eml file (single mode) or a directory of .eml files (batch mode). "
+        "Omit to read a single message from stdin, or use --mail instead.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        help="Batch mode output directory (default: next to each input).",
+    )
+    parser.add_argument(
+        "--mail", action="store_true", help="Pull new messages from a Mail.app mailbox."
+    )
+    parser.add_argument(
+        "--account", help="Mail.app account for --mail (overrides EML_MAIL_ACCOUNT in .env)."
+    )
+    parser.add_argument("--mbox", default="Junk", help="Mail.app mailbox for --mail (default: Junk).")
+    parser.add_argument("--from-email", help="Override the reporter From:/Cc: address.")
+    parser.add_argument("--from-name", help="Override the reporter display name.")
+    return parser
+
+
+def _read_input(args: argparse.Namespace, parser: argparse.ArgumentParser) -> bytes:
+    if args.path:
+        return Path(args.path).read_bytes()
+    if not sys.stdin.isatty():
+        return sys.stdin.buffer.read()
+    parser.error("no input: provide a PATH, use --mail, or pipe .eml content via stdin")
+    raise AssertionError("unreachable")  # parser.error() always exits
+
+
+def _run_batch(
+    input_dir: Path,
+    output_dir: Path,
+    args: argparse.Namespace,
+    config: Config,
+    cache: LookupCache,
+) -> int:
+    eml_files = sorted(input_dir.glob("*.eml"))
+    if not eml_files:
+        print(f"eml: error: no *.eml files found in {input_dir}", file=sys.stderr)
+        return 1
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    failures = 0
+    for eml_file in eml_files:
+        try:
+            raw = eml_file.read_bytes()
+            report = process_email(
+                raw,
+                cli_from_email=args.from_email,
+                cli_from_name=args.from_name,
+                config=config,
+                cache=cache,
+            )
+        except (ReporterAddressError, AbuseLookupError, OSError) as exc:
+            print(f"eml: FAILED {eml_file.name}: {exc}", file=sys.stderr)
+            failures += 1
+            continue
+
+        out_path = output_dir / f"{eml_file.stem}.report.eml"
+        out_path.write_text(report.as_string())
+        print(f"eml: OK {eml_file.name} -> {out_path}")
+
+    total = len(eml_files)
+    print(f"eml: processed {total - failures}/{total} files ({failures} failed)")
+    return 1 if failures else 0
+
+
+def _run_mail(
+    account: str, mbox: str, args: argparse.Namespace, config: Config, cache: LookupCache
+) -> int:
+    try:
+        all_ids = list_message_ids(account, mbox)
+    except MailSourceError as exc:
+        print(f"eml: error: could not list messages for {account}/{mbox}: {exc}", file=sys.stderr)
+        return 1
+
+    state = MailState()
+    processed = state.processed_ids(account, mbox)
+    new_ids = [message_id for message_id in all_ids if message_id not in processed]
+
+    if not new_ids:
+        print(f"eml: no new messages in {account}/{mbox}")
+        return 0
+
+    failures = 0
+    for message_id in new_ids:
+        try:
+            raw = fetch_message_source(account, mbox, message_id)
+            report = process_email(
+                raw,
+                cli_from_email=args.from_email,
+                cli_from_name=args.from_name,
+                config=config,
+                cache=cache,
+            )
+        except (MailSourceError, ReporterAddressError, AbuseLookupError) as exc:
+            print(f"eml: FAILED {message_id}: {exc}", file=sys.stderr)
+            failures += 1
+            continue
+
+        out_path = Path.cwd() / f"{message_id}.report.eml"
+        out_path.write_text(report.as_string())
+        state.mark_processed(account, mbox, message_id)
+        print(f"eml: OK {message_id} -> {out_path}")
+
+    total = len(new_ids)
+    print(f"eml: processed {total - failures}/{total} new messages ({failures} failed)")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.path and args.mail:
+        parser.error("PATH and --mail cannot be used together")
+
+    config = load_config()
+    cache = LookupCache()
+
+    if args.mail:
+        account = args.account or read_env_value("EML_MAIL_ACCOUNT")
+        if not account:
+            print(
+                "eml: error: --mail requires --account or EML_MAIL_ACCOUNT in .env",
+                file=sys.stderr,
+            )
+            return 1
+        return _run_mail(account, args.mbox, args, config, cache)
+
+    if args.path and Path(args.path).is_dir():
+        input_dir = Path(args.path)
+        output_dir = Path(args.output_dir) if args.output_dir else input_dir
+        return _run_batch(input_dir, output_dir, args, config, cache)
+
+    raw = _read_input(args, parser)
+    try:
+        report = process_email(
+            raw,
+            cli_from_email=args.from_email,
+            cli_from_name=args.from_name,
+            config=config,
+            cache=cache,
+        )
+    except (ReporterAddressError, AbuseLookupError) as exc:
+        print(f"eml: error: {exc}", file=sys.stderr)
+        return 1
+
+    print(report.as_string())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+- [ ] **Step 4: Run the full test suite**
+
+Run: `.venv/bin/python -m pytest -v`
+Expected: PASS (every test across every module, including the 6 new Mail.app-mode tests)
+
+- [ ] **Step 5: Run lint**
+
+Run: `make lint`
+Expected: no errors (fix any reported issues before continuing)
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add eml/cli.py tests/test_cli.py
+git commit -m "Add CLI Mail.app mode with per-account/mbox delta tracking"
+```
+
+---
+
 ## Self-Review
 
 **1. Spec coverage** — every spec section (`eml.md`) maps to a task:
-- §3 Input modes → Tasks 10–11
+- §3 Input modes (incl. `PATH` auto-detection, mutual exclusion with `--mail`) → Tasks 10, 11, 15
 - §4 Architecture / §5 Pipeline → Tasks 2–3, 4, 7, 9 (`pipeline.py` documented as an intentional split from the spec's file list)
 - §6 Reporter resolution → Task 4, Task 9 (`resolve_reporter_email`)
 - §7 Report content → Task 8
-- §8 Output → Tasks 10 (stdout), 11 (batch files)
+- §8 Output (stdout / batch next-to-input / Mail.app cwd / standard-tools sending) → Tasks 10, 11, 15
 - §9 Rate limiting & caching → Tasks 6–7
-- §10 Config & CLI reference → Task 5, Tasks 10–11
-- §11 Error handling → `ReporterAddressError`/`AbuseLookupError` handling in Tasks 9–11, per-file isolation in Task 11
-- §12 Testing → fixture/test coverage across every task
-- §13 Makefile → Task 1
-- §14 Open considerations → explicitly deferred (not part of this plan); flagged again below
+- §10 Mail.app input source (AppleScript scripts, id uniqueness, osascript newline gotcha, delta tracking, `.env` resolution) → Tasks 12, 13, 14, 15
+- §11 Config & CLI reference → Task 5, Tasks 10, 11, 12, 15
+- §12 Error handling (incl. Mail.app-specific cases) → `ReporterAddressError`/`AbuseLookupError`/`MailSourceError` handling in Tasks 9–11, 14–15; per-message isolation in Tasks 11, 15
+- §13 Testing → fixture/test coverage across every task
+- §14 Makefile → Task 1 (unchanged; `make run` kept as-is per user preference even though the CLI can be invoked directly)
+- §15 Open considerations → explicitly deferred (not part of this plan); flagged again below
 
 **2. Placeholder scan** — no TBD/TODO markers; every step has runnable code and concrete assertions.
 
-**3. Type consistency** — verified across tasks: `ParsedEmail`/`ReceivedHop`/`BodyPart` (Task 2) used identically in Tasks 3, 4, 8, 9; `AbuseContact`/`AbuseLookupError` (Task 7) used identically in Tasks 8, 9, 10; `Config` (Task 5) used identically in Tasks 9–11; `LookupCache` (Task 6) used identically in Tasks 7, 9–11; `process_email`'s keyword-only signature (`cli_from_email`, `cli_from_name`, `config`, `cache`) matches every call site in Tasks 10–11.
+**3. Type consistency** — verified across tasks: `ParsedEmail`/`ReceivedHop`/`BodyPart` (Task 2) used identically in Tasks 3, 4, 8, 9; `AbuseContact`/`AbuseLookupError` (Task 7) used identically in Tasks 8, 9, 10; `Config` (Task 5) used identically in Tasks 9–11, 15; `LookupCache` (Task 6) used identically in Tasks 7, 9–11, 15; `process_email`'s keyword-only signature (`cli_from_email`, `cli_from_name`, `config`, `cache`) matches every call site in Tasks 10, 11, 15; `MailState.processed_ids`/`.mark_processed` (Task 13) used identically in Task 15; `list_message_ids`/`fetch_message_source`/`MailSourceError` (Task 14) used identically in Task 15; `read_env_value` (Task 12) used identically in Task 15.
 
-**Not in this plan (per spec §2/§14, and confirmed with the user during brainstorming):** SMTP sending, per-email CAN-SPAM violation detection, ARF structured reports, IDN/punycode-specific handling, and a one-time human legal-wording review of `LEGAL_WARNING` before the first real report is sent. These remain explicit follow-ups, not gaps in this plan.
+**Not in this plan (per spec §2/§15, and confirmed with the user during brainstorming):** SMTP sending (deliberately — §8's `sendmail -t`/`msmtp -t` pattern is the intended answer), per-email CAN-SPAM violation detection, ARF structured reports, IDN/punycode-specific handling, and a one-time human legal-wording review of `LEGAL_WARNING` before the first real report is sent. These remain explicit follow-ups, not gaps in this plan.
