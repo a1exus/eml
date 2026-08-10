@@ -119,6 +119,83 @@ def test_batch_mode_empty_directory_errors(tmp_path):
     assert exit_code == 1
 
 
+def test_batch_mode_does_not_reprocess_its_own_report_output(tmp_path, capsys):
+    # spam1.eml -> spam1.report.eml; running batch mode again over the same
+    # directory (the default same-dir output location) must not pick up its own
+    # .report.eml output as new "spam" (which would cascade into
+    # spam1.report.report.eml, etc. forever).
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "spam1.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
+
+    first_exit_code = cli.main([str(input_dir)])
+    assert first_exit_code == 0
+    capsys.readouterr()
+
+    report_path = input_dir / "spam1.report.eml"
+    assert report_path.exists()
+
+    second_exit_code = cli.main([str(input_dir)])
+    captured = capsys.readouterr()
+
+    assert second_exit_code == 0
+    # Still only 1 *.eml input (spam1.eml) processed, not 2 (spam1.eml +
+    # spam1.report.eml treated as new "spam") -- the glob must exclude the
+    # first run's own report output.
+    assert "processed 1/1" in captured.out
+    assert not (input_dir / "spam1.report.report.eml").exists()
+
+
+def test_single_file_mode_nonexistent_path_is_clean_error(capsys):
+    missing = str(FIXTURES / "does-not-exist.eml")
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main([missing])
+    assert exc_info.value.code == 2
+    captured = capsys.readouterr()
+    assert "error" in captured.err.lower()
+
+
+def test_batch_mode_output_dir_pointing_at_a_file_is_clean_error(tmp_path, capsys):
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "spam1.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
+    output_dir_as_file = tmp_path / "not_a_dir"
+    output_dir_as_file.write_text("i am a file, not a directory")
+
+    exit_code = cli.main([str(input_dir), "--output-dir", str(output_dir_as_file)])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "not a directory" in captured.err.lower()
+
+
+def test_batch_mode_write_failure_is_isolated_per_file(tmp_path, monkeypatch, capsys):
+    input_dir = tmp_path / "spam"
+    input_dir.mkdir()
+    (input_dir / "good.eml").write_bytes((FIXTURES / "normal.eml").read_bytes())
+    (input_dir / "bad.eml").write_bytes((FIXTURES / "no_x_original_to.eml").read_bytes())
+
+    original_write_text = Path.write_text
+    call_count = {"n": 0}
+
+    def flaky_write_text(self, *args, **kwargs):
+        call_count["n"] += 1
+        if self.name == "bad.report.eml":
+            raise OSError("disk full")
+        return original_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", flaky_write_text)
+
+    exit_code = cli.main([str(input_dir)])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert (input_dir / "good.report.eml").exists()
+    assert not (input_dir / "bad.report.eml").exists()
+    assert "FAILED bad.eml" in captured.err
+    assert "processed 1/2" in captured.out
+
+
 from eml.mail_state import MailState
 
 

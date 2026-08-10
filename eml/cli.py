@@ -11,7 +11,22 @@ from eml.env import read_env_value
 from eml.mail_source import MailSourceError, fetch_message_source, list_message_ids
 from eml.mail_state import MailState
 from eml.parser import ParseError
-from eml.pipeline import ReporterAddressError, process_email
+from eml.pipeline import OriginNotVerifiedError, ReporterAddressError, process_email
+
+# Per-message failure isolation: any of these raised while processing one message
+# (parsing, header construction, lookup, or a write of that message's report) is
+# logged as a single failed message rather than aborting the whole batch/mail run.
+# ValueError is a backstop for unexpected header-construction failures (see
+# eml/report.py's header sanitization); OSError covers read/write I/O failures.
+_PER_MESSAGE_ERRORS = (
+    ParseError,
+    MailSourceError,
+    ReporterAddressError,
+    AbuseLookupError,
+    OriginNotVerifiedError,
+    ValueError,
+    OSError,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,7 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _read_input(args: argparse.Namespace, parser: argparse.ArgumentParser) -> bytes:
     if args.path:
-        return Path(args.path).read_bytes()
+        try:
+            return Path(args.path).read_bytes()
+        except (FileNotFoundError, OSError) as exc:
+            parser.error(f"could not read PATH {args.path!r}: {exc}")
+            raise AssertionError("unreachable")  # parser.error() always exits
     if not sys.stdin.isatty():
         return sys.stdin.buffer.read()
     parser.error("no input: provide a PATH, use --mail, or pipe .eml content via stdin")
@@ -57,12 +76,26 @@ def _run_batch(
     config: Config,
     cache: LookupCache,
 ) -> int:
-    eml_files = sorted(input_dir.glob("*.eml"))
+    # Exclude our own prior output: report files are named <stem>.report.eml, which
+    # itself matches *.eml, so without this a second run over the same directory
+    # (the default output location) would reprocess its own reports as new "spam"
+    # forever (spam1.eml -> spam1.report.eml -> spam1.report.report.eml -> ...).
+    eml_files = sorted(
+        p for p in input_dir.glob("*.eml") if not p.name.endswith(".report.eml")
+    )
     if not eml_files:
         print(f"eml: error: no *.eml files found in {input_dir}", file=sys.stderr)
         return 1
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except (FileExistsError, NotADirectoryError):
+        print(
+            f"eml: error: --output-dir '{output_dir}' exists and is not a directory",
+            file=sys.stderr,
+        )
+        return 1
+
     failures = 0
     for eml_file in eml_files:
         try:
@@ -74,13 +107,13 @@ def _run_batch(
                 config=config,
                 cache=cache,
             )
-        except (ParseError, ReporterAddressError, AbuseLookupError, OSError) as exc:
+            out_path = output_dir / f"{eml_file.stem}.report.eml"
+            out_path.write_text(report.as_string())
+        except _PER_MESSAGE_ERRORS as exc:
             print(f"eml: FAILED {eml_file.name}: {exc}", file=sys.stderr)
             failures += 1
             continue
 
-        out_path = output_dir / f"{eml_file.stem}.report.eml"
-        out_path.write_text(report.as_string())
         print(f"eml: OK {eml_file.name} -> {out_path}")
 
     total = len(eml_files)
@@ -116,14 +149,14 @@ def _run_mail(
                 config=config,
                 cache=cache,
             )
-        except (ParseError, MailSourceError, ReporterAddressError, AbuseLookupError) as exc:
+            out_path = Path.cwd() / f"{message_id}.report.eml"
+            out_path.write_text(report.as_string())
+            state.mark_processed(account, mbox, message_id)
+        except _PER_MESSAGE_ERRORS as exc:
             print(f"eml: FAILED {message_id}: {exc}", file=sys.stderr)
             failures += 1
             continue
 
-        out_path = Path.cwd() / f"{message_id}.report.eml"
-        out_path.write_text(report.as_string())
-        state.mark_processed(account, mbox, message_id)
         print(f"eml: OK {message_id} -> {out_path}")
 
     total = len(new_ids)
@@ -165,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             config=config,
             cache=cache,
         )
-    except (ParseError, ReporterAddressError, AbuseLookupError) as exc:
+    except _PER_MESSAGE_ERRORS as exc:
         print(f"eml: error: {exc}", file=sys.stderr)
         return 1
 
