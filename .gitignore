@@ -6,3 +6,5 @@ reports/
 *.egg-info/
 .env
 build/
+*.report.eml
+.playwright-mcp/

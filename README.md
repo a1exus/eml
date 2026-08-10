@@ -1,4 +1,4 @@
-# eml
+<img src="assets/mascot.svg" alt="CAN-SPAM — eml abuse report generator" width="480">
 
 A command-line tool that turns spam into a formal CAN-SPAM Act abuse report — without ever sending mail itself.
 
@@ -77,6 +77,17 @@ for f in ./reports/*.report.eml; do sendmail -t < "$f"; done
 ```bash
 for f in ./*.report.eml; do sendmail -t < "$f"; done
 ```
+
+## Reporting spam properly (FTC guidance)
+
+`eml` drafts a report to the abuse desk closest to the spam's actual source — that's a separate, complementary step from filing with the U.S. government, which `eml` does not do for you:
+
+- **[reportfraud.ftc.gov](https://reportfraud.ftc.gov)** — the FTC's current official complaint portal. Filing here feeds the FTC's law-enforcement database against repeat offenders; you get a report number back.
+- **FTC Consumer Response Center: 877-382-4357** — phone alternative if you can't use the web form.
+- **`spam@uce.gov`** — a long-standing forwarding address for unsolicited commercial email that's still commonly cited; treat it as a secondary channel and check [ftc.gov](https://www.ftc.gov) for current guidance, since addresses like this can change.
+- Your provider's own "Report spam"/"Report phishing" button (Gmail, Outlook, Yahoo, ...) — also worth using; it trains that provider's filters independently of anything above.
+
+Background: the CAN-SPAM Act (15 U.S.C. § 7701 et seq.) is enforced by the FTC and sets requirements for commercial email — accurate header/routing info, a non-deceptive subject, clear ad disclosure, a valid physical postal address, a working opt-out mechanism, and honoring opt-outs within 10 business days. Violations carry real per-email civil penalties, periodically adjusted for inflation — see the FTC's [CAN-SPAM Act compliance guide](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business) for the current figure.
 
 ## Development
 
