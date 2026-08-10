@@ -16,11 +16,14 @@ def _run_osascript(script_name: str, *args: str) -> str:
         result = subprocess.run(
             ["osascript", str(script_path), *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=True,
         )
     except subprocess.CalledProcessError as exc:
         raise MailSourceError(exc.stderr.strip() or str(exc)) from exc
+    except (UnicodeDecodeError, OSError) as exc:
+        raise MailSourceError(f"could not run osascript {script_name}: {exc}") from exc
     return result.stdout.removesuffix("\n")
 
 
@@ -33,4 +36,7 @@ def list_message_ids(account: str, mbox: str) -> list[str]:
 
 def fetch_message_source(account: str, mbox: str, message_id: str) -> bytes:
     output = _run_osascript("get_source.applescript", account, mbox, message_id)
-    return output.encode("utf-8")
+    # surrogateescape on the way out mirrors the surrogateescape decode in
+    # _run_osascript, so arbitrary (non-UTF-8-clean) bytes Mail.app returns
+    # round-trip losslessly instead of raising or silently mangling data.
+    return output.encode("utf-8", errors="surrogateescape")
