@@ -11,8 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `eml/__main__.py` so `python -m eml` works directly, not just `python -m eml.cli`.
 - README: documented `sendmail -t`/`msmtp -t` usage for all three input modes (single-file/stdin, batch, `--mail`), not just batch.
-- `assets/mascot.svg`: a "CAN-SPAM" wordmark logo, embedded at the top of the README.
+- `assets/logo.svg`: a "CAN-SPAM" wordmark logo, embedded at the top of the README.
 - README: a "Reporting spam properly (FTC guidance)" section — reportfraud.ftc.gov, the FTC's phone hotline, the legacy spam@uce.gov forwarding address, and a link to the FTC's CAN-SPAM Act compliance guide. `eml` drafts the abuse-desk report; filing with the FTC is a separate step this section points you to.
+- CLI: warns on stderr whenever a report's reporter address (`From:`/`Cc:`) came from auto-detection rather than `--from-email`/config, naming the address that was used — across single-file, batch, and `--mail` modes.
+- README: a "Requirements (macOS)" section (`brew install python@3.13`, `brew install msmtp`) and an expanded "Sending the reports" section covering `~/.msmtprc` setup and a rate-limited (`sleep`-spaced) send loop, so bulk-sending doesn't get your own account flagged as abusive by your provider.
 
 ### Fixed
 

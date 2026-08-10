@@ -34,6 +34,29 @@ def test_single_file_mode_prints_report(capsys):
     assert "Spam Report" in captured.out
 
 
+def test_warns_on_stderr_when_reporter_address_auto_detected(capsys):
+    exit_code = cli.main([str(FIXTURES / "normal.eml")])
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "auto-detected" in captured.err
+    assert "alexus+spamtest@gmail.com" in captured.err
+
+
+def test_no_auto_detect_warning_when_from_email_flag_given(capsys):
+    exit_code = cli.main([str(FIXTURES / "normal.eml"), "--from-email", "reporter@example.com"])
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "auto-detected" not in captured.err
+
+
+def test_no_auto_detect_warning_when_config_from_email_set(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "load_config", lambda: Config(from_email="reporter@example.com"))
+    exit_code = cli.main([str(FIXTURES / "normal.eml")])
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "auto-detected" not in captured.err
+
+
 def test_stdin_mode_reads_piped_input(monkeypatch, capsys):
     raw = (FIXTURES / "normal.eml").read_bytes()
 
@@ -81,6 +104,8 @@ def test_batch_mode_writes_reports_next_to_inputs_by_default(tmp_path, capsys):
     assert (input_dir / "spam2.report.eml").exists()
     captured = capsys.readouterr()
     assert "processed 2/2" in captured.out
+    assert "spam1.eml: reporter address auto-detected" in captured.err
+    assert "spam2.eml: reporter address auto-detected" in captured.err
 
 
 def test_batch_mode_output_dir_override(tmp_path, capsys):
@@ -220,6 +245,8 @@ def test_mail_mode_processes_new_messages(monkeypatch, tmp_path, capsys):
     assert (tmp_path / "2.report.eml").exists()
     captured = capsys.readouterr()
     assert "processed 2/2" in captured.out
+    assert "1: reporter address auto-detected" in captured.err
+    assert "2: reporter address auto-detected" in captured.err
 
 
 def test_mail_mode_skips_already_processed_ids(monkeypatch, tmp_path):

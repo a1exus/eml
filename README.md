@@ -1,4 +1,4 @@
-<img src="assets/mascot.svg" alt="CAN-SPAM — eml abuse report generator" width="480">
+<img src="assets/logo.svg" alt="CAN-SPAM — eml abuse report generator" width="480">
 
 A command-line tool that turns spam into a formal CAN-SPAM Act abuse report — without ever sending mail itself.
 
@@ -9,6 +9,15 @@ Given a `.eml` file (or a directory of them, or spam pulled straight from a macO
 3. Drafts a report — citing the FTC's CAN-SPAM Act requirements and a legal-action warning, with the original spam attached as evidence — addressed to that abuse contact, with you Cc'd.
 
 `eml` never sends anything. Every report is a complete, standalone RFC822 `.eml` file, meant to be handed to a standard mail-sending tool (`sendmail -t`, `msmtp -t`, ...) once you've reviewed it.
+
+## Requirements (macOS)
+
+```bash
+brew install python@3.13   # only if you don't already have Python >=3.11
+brew install msmtp         # only if you plan to actually send reports (see below)
+```
+
+`--mail` mode needs nothing extra — it drives Mail.app via `osascript`, which ships with macOS. `sendmail` also ships with macOS (Postfix), but is disabled/unconfigured out of the box; `msmtp` is the easier path to something that actually delivers mail.
 
 ## Install
 
@@ -54,29 +63,50 @@ from_email = "you@example.com"
 
 ## Sending the reports
 
-`eml` never sends mail — every report is a complete, standalone RFC822 message with real `To:`/`Cc:`/`From:` headers already set, so any standard MTA-facing tool can send it as-is. `sendmail -t` reads the recipient list straight out of those headers (that's what `-t` means); `msmtp -t` works the same way. **Review a report before sending it** — it contains a real legal-action warning.
+`eml` never sends mail — every report is a complete, standalone RFC822 message with real `To:`/`Cc:`/`From:` headers already set, so any standard MTA-facing tool can send it as-is. `-t` (supported by both `sendmail` and `msmtp`) reads the recipient list straight out of those headers. **Review a report before sending it** — it contains a real legal-action warning.
 
-**Single file / stdin mode** (report goes to stdout — pipe it straight in, or save it first to look it over):
+### One-time setup: msmtp
 
-```bash
-eml spam.eml | sendmail -t
-# or, to review before sending:
-eml spam.eml > report.eml && less report.eml && sendmail -t < report.eml
+`brew install msmtp` (see [Requirements](#requirements-macos)), then create `~/.msmtprc` with your real outbound account — a Gmail address with an [app password](https://myaccount.google.com/apppasswords) is the easiest option:
+
+```
+# ~/.msmtprc — chmod 600 this file, it holds a credential
+defaults
+auth           on
+tls            on
+tls_trust_file /etc/ssl/cert.pem
+
+account        default
+host           smtp.gmail.com
+port           587
+from           you@gmail.com
+user           you@gmail.com
+password       your-app-password
 ```
 
-**Batch mode** (one `.report.eml` per input, written next to it or into `--output-dir`):
-
 ```bash
-for f in ./junk-mail/*.report.eml; do sendmail -t < "$f"; done
-# or, from a separate --output-dir:
-for f in ./reports/*.report.eml; do sendmail -t < "$f"; done
+chmod 600 ~/.msmtprc
+echo "Test" | msmtp -t <<< $'To: you@gmail.com\nSubject: msmtp test\n\nIt works.'
 ```
 
-**`--mail` mode** (reports land in the current directory, named `<mail-id>.report.eml`):
+Send a report for real once this test lands in your inbox — not before.
+
+### Sending, rate-limited
+
+Sending dozens (or hundreds) of reports back-to-back from one account is exactly the pattern that gets *your* account flagged as abusive by your own provider. Space them out:
 
 ```bash
-for f in ./*.report.eml; do sendmail -t < "$f"; done
+# Single file / stdin mode
+eml spam.eml > report.eml && less report.eml && msmtp -t < report.eml
+
+# Batch mode (one .report.eml per input, written next to it or into --output-dir)
+for f in ./junk-mail/*.report.eml; do msmtp -t < "$f"; sleep 5; done
+
+# --mail mode (reports land in the current directory, named <mail-id>.report.eml)
+for f in ./*.report.eml; do msmtp -t < "$f"; sleep 5; done
 ```
+
+`sendmail -t` is a drop-in replacement for `msmtp -t` above if you've configured Postfix yourself instead.
 
 ## Reporting spam properly (FTC guidance)
 

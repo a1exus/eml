@@ -56,6 +56,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _warn_if_auto_detected(label: str, args: argparse.Namespace, config: Config, report) -> None:
+    # resolve_reporter_email's precedence is CLI flag -> config file -> auto-detected
+    # from the message's own headers. If neither of the first two was set, and
+    # process_email() still returned successfully, the address it used could only
+    # have come from auto-detection -- surfacing that here doesn't require pipeline.py
+    # (deliberately I/O-free) to report back which branch it took.
+    if args.from_email or config.from_email:
+        return
+    print(
+        f"eml: warning: {label}: reporter address auto-detected ({report['From']}) "
+        "-- pass --from-email or set from_email in ~/.config/eml/config.toml to pin it",
+        file=sys.stderr,
+    )
+
+
 def _read_input(args: argparse.Namespace, parser: argparse.ArgumentParser) -> bytes:
     if args.path:
         try:
@@ -114,6 +129,7 @@ def _run_batch(
             failures += 1
             continue
 
+        _warn_if_auto_detected(eml_file.name, args, config, report)
         print(f"eml: OK {eml_file.name} -> {out_path}")
 
     total = len(eml_files)
@@ -157,6 +173,7 @@ def _run_mail(
             failures += 1
             continue
 
+        _warn_if_auto_detected(message_id, args, config, report)
         print(f"eml: OK {message_id} -> {out_path}")
 
     total = len(new_ids)
@@ -202,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"eml: error: {exc}", file=sys.stderr)
         return 1
 
+    _warn_if_auto_detected(args.path or "stdin", args, config, report)
     print(report.as_string())
     return 0
 
