@@ -23,9 +23,10 @@ jobs:
       - name: Run Trivy vulnerability scanner
         # Pinned by full commit SHA (not a mutable tag) per GHSA-69fq-xp46-6x23:
         # trivy-action tags 0.0.1-0.34.2 were compromised in a March 2026 supply-chain
-        # attack (credential-stealing code injected via force-pushed tags). This SHA is
-        # the 0.35.0 release, the first version protected by GitHub's immutable releases.
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        # attack (credential-stealing code injected via force-pushed tags). 0.35.0 was
+        # the first release protected by GitHub's immutable releases; this SHA is the
+        # latest release (v0.36.0, published 2026-04-22, after the attack).
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
