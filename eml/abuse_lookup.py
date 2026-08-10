@@ -46,7 +46,7 @@ def _with_retries(fn, *args):
     for attempt in range(MAX_RETRIES):
         try:
             return fn(*args)
-        except Exception as exc:  # network/rate-limit errors from ipwhois/whois
+        except Exception as exc:  # noqa: BLE001 - intentionally broad: any ipwhois/whois failure triggers retry
             last_error = exc
             time.sleep(BACKOFF_BASE_SECONDS * (2**attempt))
     raise last_error
@@ -61,7 +61,7 @@ def find_abuse_contact(ip: str | None, domain: str | None, cache: LookupCache) -
         else:
             try:
                 email = _with_retries(_rdap_abuse_email, ip)
-            except Exception:
+            except Exception:  # noqa: BLE001 - intentionally broad: fallback for any unexpected RDAP failure
                 email = None
             cache.set(ip, email, "rdap")
             time.sleep(DELAY_SECONDS)
@@ -76,7 +76,7 @@ def find_abuse_contact(ip: str | None, domain: str | None, cache: LookupCache) -
         else:
             try:
                 email = _with_retries(_whois_abuse_email, domain)
-            except Exception:
+            except Exception:  # noqa: BLE001 - intentionally broad: fallback for any unexpected WHOIS failure
                 email = None
             # abuse@<domain> convention makes this branch succeed even when WHOIS has nothing
             if not email:

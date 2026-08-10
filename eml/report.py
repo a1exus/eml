@@ -46,8 +46,10 @@ def build_report(
     )
 
     body_lines = [
-        "I am reporting an unsolicited commercial email (spam) that appears to have "
-        "originated from your network or a domain you administer.",
+        (
+            "I am reporting an unsolicited commercial email (spam) that appears to have "
+            "originated from your network or a domain you administer."
+        ),
         "",
         "Technical details:",
         f"- Originating IP: {origin_label}",

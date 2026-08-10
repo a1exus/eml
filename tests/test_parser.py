@@ -3,7 +3,7 @@ from unittest import mock
 
 import pytest
 
-from eml.parser import parse_eml, ParseError
+from eml.parser import ParseError, parse_eml
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
