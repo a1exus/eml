@@ -15,7 +15,7 @@ lint:
 	$(PYTHON) -m ruff check eml tests
 
 run:
-	$(PYTHON) -m eml.cli $(FILE)
+	$(PYTHON) -m eml $(ARGS)
 
 clean:
 	rm -rf $(VENV) .pytest_cache reports

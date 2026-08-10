@@ -81,11 +81,15 @@ for f in ./*.report.eml; do sendmail -t < "$f"; done
 ## Development
 
 ```bash
-make install   # venv + editable install
-make test      # pytest
-make lint      # ruff
-make clean     # remove venv/build artifacts
+make install                       # venv + editable install
+make test                          # pytest
+make lint                          # ruff
+make run ARGS="spam.eml"           # run the CLI through the venv
+make run ARGS="--mail --account BIZ --mbox Junk"
+make clean                         # remove venv/build artifacts
 ```
+
+`make run` passes `ARGS` through as-is — flags starting with `-` only work via `ARGS="..."`; `make run --mail` fails because `make` itself parses `--mail` as an option to `make`, not to the target.
 
 See [`eml.md`](eml.md) for the full design spec and [`AGENTS.md`](AGENTS.md) for codebase conventions.
 
