@@ -5,6 +5,10 @@ from dataclasses import dataclass
 import eml_parser
 
 
+class ParseError(Exception):
+	"""Raised when eml_parser cannot parse the given bytes as an email."""
+
+
 @dataclass
 class ReceivedHop:
     from_values: list[str]
@@ -29,7 +33,10 @@ class ParsedEmail:
 
 def parse_eml(raw: bytes) -> ParsedEmail:
     parser = eml_parser.EmlParser(include_raw_body=True)
-    parsed = parser.decode_email_bytes(raw)
+    try:
+        parsed = parser.decode_email_bytes(raw)
+    except Exception as exc:
+        raise ParseError(f"could not parse .eml content: {exc}") from exc
     header = parsed["header"]
 
     received = [

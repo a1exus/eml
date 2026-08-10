@@ -1,6 +1,9 @@
 from pathlib import Path
+from unittest import mock
 
-from eml.parser import parse_eml
+import pytest
+
+from eml.parser import parse_eml, ParseError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -36,3 +39,12 @@ def test_handles_html_only_body():
 def test_exposes_raw_headers_for_recipient_detection():
     parsed = parse_eml((FIXTURES / "normal.eml").read_bytes())
     assert parsed.raw_headers["x-original-to"] == ["alexus+spamtest@gmail.com"]
+
+
+def test_raises_parse_error_on_eml_parser_failure():
+    garbage_input = b"\x00\x01\x02\x03\x04\x05"
+    with mock.patch("eml_parser.EmlParser.decode_email_bytes", side_effect=ValueError("mock parse failure")):
+        with pytest.raises(ParseError) as exc_info:
+            parse_eml(garbage_input)
+        assert "could not parse .eml content" in str(exc_info.value)
+        assert isinstance(exc_info.value.__cause__, ValueError)
