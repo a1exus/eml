@@ -17,6 +17,7 @@ BACKOFF_BASE_SECONDS = 2.0
 class AbuseContact:
     email: str
     source: str  # "rdap" | "whois"
+    verified: bool = True  # False when email is a fabricated abuse@<domain> convention fallback
 
 
 class AbuseLookupError(Exception):
@@ -48,7 +49,8 @@ def _with_retries(fn, *args):
             return fn(*args)
         except Exception as exc:  # noqa: BLE001 - intentionally broad: any ipwhois/whois failure triggers retry
             last_error = exc
-            time.sleep(BACKOFF_BASE_SECONDS * (2**attempt))
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(BACKOFF_BASE_SECONDS * (2**attempt))
     raise last_error
 
 
@@ -57,33 +59,47 @@ def find_abuse_contact(ip: str | None, domain: str | None, cache: LookupCache) -
         cached = cache.get(ip)
         if cached is not None:
             if cached.contact:
-                return AbuseContact(email=cached.contact, source=cached.source)
+                return AbuseContact(
+                    email=cached.contact, source=cached.source, verified=cached.verified
+                )
         else:
+            # Only a clean "RDAP was queried and has no abuse-role entity" is a real
+            # negative result worth caching for the full TTL. A retries-exhausted
+            # failure (rate limit/transient error) must NOT be cached as a negative,
+            # or a throttled batch run poisons every IP's contact for a week.
+            exhausted = False
             try:
                 email = _with_retries(_rdap_abuse_email, ip)
             except Exception:  # noqa: BLE001 - intentionally broad: fallback for any unexpected RDAP failure
                 email = None
-            cache.set(ip, email, "rdap")
+                exhausted = True
+            if not exhausted:
+                cache.set(ip, email, "rdap")
             time.sleep(DELAY_SECONDS)
             if email:
-                return AbuseContact(email=email, source="rdap")
+                return AbuseContact(email=email, source="rdap", verified=True)
 
     if domain is not None:
         cached = cache.get(domain)
         if cached is not None:
             if cached.contact:
-                return AbuseContact(email=cached.contact, source=cached.source)
+                return AbuseContact(
+                    email=cached.contact, source=cached.source, verified=cached.verified
+                )
         else:
             try:
                 email = _with_retries(_whois_abuse_email, domain)
             except Exception:  # noqa: BLE001 - intentionally broad: fallback for any unexpected WHOIS failure
                 email = None
-            # abuse@<domain> convention makes this branch succeed even when WHOIS has nothing
+            # abuse@<domain> convention makes this branch succeed even when WHOIS has
+            # nothing (or was exhausted) — always caching this is fine, since it's a
+            # deliberate documented fallback, not a false negative.
+            verified = bool(email)
             if not email:
                 email = f"abuse@{domain}"
-            cache.set(domain, email, "whois")
+            cache.set(domain, email, "whois", verified=verified)
             time.sleep(DELAY_SECONDS)
-            return AbuseContact(email=email, source="whois")
+            return AbuseContact(email=email, source="whois", verified=verified)
 
     raise AbuseLookupError(
         f"no abuse contact found: RDAP for ip={ip!r} and WHOIS for domain={domain!r} both unavailable"

@@ -116,7 +116,12 @@ def test_falls_back_to_whois_convention_when_rdap_empty(tmp_path, monkeypatch):
 
     cache = LookupCache(tmp_path / "lookups.json")
     contact = find_abuse_contact("8.8.8.8", "shady-domain.example", cache)
-    assert contact == AbuseContact(email="abuse@shady-domain.example", source="whois")
+    # verified=False: this is the abuse@<domain> convention fallback, not a real
+    # WHOIS-provided contact -- see item #4/#6 (distinguishing fabricated
+    # fallback contacts from genuine registry data).
+    assert contact == AbuseContact(
+        email="abuse@shady-domain.example", source="whois", verified=False
+    )
 
 
 def test_uses_cached_rdap_result_without_calling_lookup_again(tmp_path, monkeypatch):
@@ -138,3 +143,56 @@ def test_raises_when_no_ip_or_domain_available(tmp_path, monkeypatch):
     cache = LookupCache(tmp_path / "lookups.json")
     with pytest.raises(AbuseLookupError):
         find_abuse_contact(None, None, cache)
+
+
+def test_exhausted_rdap_retries_do_not_cache_a_negative_result(tmp_path, monkeypatch):
+    # A transient/rate-limit failure that exhausts all retries must NOT be cached
+    # as "no abuse contact" -- otherwise a throttled batch run poisons that IP's
+    # contact lookup for the full 7-day cache TTL.
+    monkeypatch.setattr("eml.abuse_lookup.time.sleep", lambda s: None)
+    calls = {"count": 0}
+
+    def always_fails(ip):
+        calls["count"] += 1
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr("eml.abuse_lookup._rdap_abuse_email", always_fails)
+    monkeypatch.setattr("eml.abuse_lookup._whois_abuse_email", lambda domain: None)
+
+    cache = LookupCache(tmp_path / "lookups.json")
+    first_call_count = calls["count"]
+    find_abuse_contact("8.8.8.8", "shady-domain.example", cache)
+    assert calls["count"] > first_call_count  # RDAP was actually attempted
+
+    assert cache.get("8.8.8.8") is None  # not cached as a negative result
+
+    # A subsequent call for the same IP must attempt RDAP again, not skip it
+    # because of a bogus cached negative.
+    calls_before_second = calls["count"]
+    find_abuse_contact("8.8.8.8", "shady-domain.example", cache)
+    assert calls["count"] > calls_before_second
+
+
+def test_clean_rdap_no_abuse_role_result_is_cached_as_negative(tmp_path, monkeypatch):
+    # A genuine "RDAP was queried and has no abuse-role entity" result (no
+    # exception, just a clean None) IS safe to cache for the full TTL.
+    monkeypatch.setattr("eml.abuse_lookup.time.sleep", lambda s: None)
+    calls = {"count": 0}
+
+    def clean_none(ip):
+        calls["count"] += 1
+
+    monkeypatch.setattr("eml.abuse_lookup._rdap_abuse_email", clean_none)
+    monkeypatch.setattr("eml.abuse_lookup._whois_abuse_email", lambda domain: None)
+
+    cache = LookupCache(tmp_path / "lookups.json")
+    find_abuse_contact("8.8.8.8", "shady-domain.example", cache)
+    assert calls["count"] == 1
+
+    cached = cache.get("8.8.8.8")
+    assert cached is not None
+    assert cached.contact is None
+
+    # A subsequent call should use the cached negative and skip RDAP entirely.
+    find_abuse_contact("8.8.8.8", "shady-domain.example", cache)
+    assert calls["count"] == 1

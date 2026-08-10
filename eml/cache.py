@@ -14,6 +14,7 @@ class CacheEntry:
     contact: str | None
     source: str
     looked_up_at: float
+    verified: bool = True  # False when contact is a fabricated abuse@<domain> convention fallback
 
 
 class LookupCache:
@@ -36,8 +37,10 @@ class LookupCache:
             return None
         return entry
 
-    def set(self, key: str, contact: str | None, source: str) -> None:
-        entry = CacheEntry(contact=contact, source=source, looked_up_at=time.time())
+    def set(self, key: str, contact: str | None, source: str, verified: bool = True) -> None:
+        entry = CacheEntry(
+            contact=contact, source=source, looked_up_at=time.time(), verified=verified
+        )
         self._data[key] = asdict(entry)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps(self._data))
