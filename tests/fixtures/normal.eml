@@ -1,0 +1,22 @@
+Delivered-To: alexus@gmail.com
+Received: by 2002:a05:6402:1a8b:0:0:0:0 with SMTP id ba11csp1234567edb;
+        Mon, 9 Aug 2026 08:00:00 -0700 (PDT)
+Return-Path: <spammer@shady-domain.example>
+Received: from mail-relay.trusted-isp.example (mail-relay.trusted-isp.example. [198.51.100.10])
+        by mx.google.com with ESMTPS id abc123
+        for <alexus@gmail.com>
+        (version=TLS1_3 cipher=TLS_AES_256_GCM_SHA384 bits=256/256);
+        Mon, 09 Aug 2026 08:00:00 -0700 (PDT)
+Received: from spam-source.example (spam-source.example. [8.8.8.8])
+        by mail-relay.trusted-isp.example with SMTP id def456
+        for <alexus@gmail.com>;
+        Mon, 09 Aug 2026 07:59:50 -0700 (PDT)
+X-Original-To: alexus+spamtest@gmail.com
+From: "Totally Legit Deals" <spammer@shady-domain.example>
+To: alexus@gmail.com
+Subject: You won a prize!!! Click now
+Date: Mon, 09 Aug 2026 07:59:00 -0700
+Message-ID: <abc123@shady-domain.example>
+Content-Type: text/plain; charset="utf-8"
+
+Congratulations! You have been selected. Click here to claim your prize.
