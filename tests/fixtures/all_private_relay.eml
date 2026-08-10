@@ -1,0 +1,17 @@
+Delivered-To: alexus@gmail.com
+Received: from internal-relay-2.example (internal-relay-2.example. [172.16.0.5])
+	by internal-relay-3.example with SMTP id aaa111
+	for <alexus@gmail.com>;
+	Mon, 09 Aug 2026 08:00:05 -0700 (PDT)
+Received: from internal-relay-1.example (internal-relay-1.example. [192.168.1.50])
+	by internal-relay-2.example with SMTP id bbb222
+	for <alexus@gmail.com>;
+	Mon, 09 Aug 2026 07:59:50 -0700 (PDT)
+From: "Test Sender" <spammer3@shady-domain.example>
+To: alexus@gmail.com
+Subject: Testing all-private relay chain
+Date: Mon, 09 Aug 2026 07:59:00 -0700
+Message-ID: <ghi789@shady-domain.example>
+Content-Type: text/plain; charset="utf-8"
+
+Body text.

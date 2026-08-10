@@ -1,1 +1,72 @@
 # eml
+
+A command-line tool that turns spam into a formal CAN-SPAM Act abuse report — without ever sending mail itself.
+
+Given a `.eml` file (or a directory of them, or spam pulled straight from a macOS Mail.app mailbox), `eml`:
+
+1. Identifies the spam's true relay origin by walking its `Received:` header chain, skipping private/internal IPs — not just trusting the (easily spoofed) `From:` address.
+2. Identifies an abuse-report contact for that origin: an RDAP lookup on the IP first, falling back to a WHOIS lookup on the sender's domain.
+3. Drafts a report — citing the FTC's CAN-SPAM Act requirements and a legal-action warning, with the original spam attached as evidence — addressed to that abuse contact, with you Cc'd.
+
+`eml` never sends anything. Every report is a complete, standalone RFC822 `.eml` file, meant to be handed to a standard mail-sending tool (`sendmail -t`, `msmtp -t`, ...) once you've reviewed it.
+
+## Install
+
+```bash
+make install
+```
+
+This creates a `.venv/` and installs the package editable, along with `pytest`/`ruff` for development. Requires Python ≥3.11.
+
+## Usage
+
+```bash
+# A single spam file — report printed to stdout
+eml spam.eml
+
+# From a clipboard/pipe
+pbpaste | eml
+
+# A whole directory — one <stem>.report.eml written next to each input
+eml ./junk-mail/
+
+# ...or into a different directory
+eml ./junk-mail/ --output-dir ./reports/
+
+# Straight from a Mail.app mailbox (macOS only) — reports written to the
+# current directory, one per new message since the last run
+eml --mail --account "Work" --mbox Junk
+```
+
+Reporter identity (the report's `From:`/`Cc:`) is resolved in this order: `--from-email`/`--from-name` flags, then `~/.config/eml/config.toml`, then auto-detected from the spam's own `X-Original-To`/`Delivered-To`/`To` headers. For the `--mail` workflow, it's worth setting `from_email` in the config file up front rather than relying on auto-detection from spam headers.
+
+```toml
+# ~/.config/eml/config.toml
+from_name = "Your Name"
+from_email = "you@example.com"
+```
+
+`--account` can also come from `EML_MAIL_ACCOUNT` in a `.env` file in the current directory, so you don't have to pass it every time. `--mbox` defaults to `"Junk"`.
+
+## Sending the reports
+
+```bash
+for f in ./reports/*.report.eml; do sendmail -t < "$f"; done
+```
+
+Every generated report is valid, complete RFC822 — no `eml`-specific sending step needed.
+
+## Development
+
+```bash
+make install   # venv + editable install
+make test      # pytest
+make lint      # ruff
+make clean     # remove venv/build artifacts
+```
+
+See [`eml.md`](eml.md) for the full design spec and [`AGENTS.md`](AGENTS.md) for codebase conventions.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

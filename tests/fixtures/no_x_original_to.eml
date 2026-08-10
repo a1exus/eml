@@ -1,0 +1,13 @@
+Delivered-To: alexus@gmail.com
+Received: from spam-source.example (spam-source.example. [8.8.8.8])
+        by mail-relay.trusted-isp.example with SMTP id def456
+        for <alexus@gmail.com>;
+        Mon, 09 Aug 2026 07:59:50 -0700 (PDT)
+From: "Totally Legit Deals" <spammer@shady-domain.example>
+To: alexus@gmail.com
+Subject: Test recipient fallback
+Date: Mon, 09 Aug 2026 07:59:00 -0700
+Message-ID: <fallback1@shady-domain.example>
+Content-Type: text/plain; charset="utf-8"
+
+Body text.
