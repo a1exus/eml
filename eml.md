@@ -183,9 +183,16 @@ attachment) — deliberately so it can be handed straight to any standard
 Unix mail-sending tool instead of this tool needing its own SMTP client:
 
 ```bash
+# Single-file/stdin mode: pipe or redirect the report directly
+eml spam.eml | sendmail -t
+eml spam.eml > report.eml && sendmail -t < report.eml
+
+# Batch / Mail.app mode: one report per file in the output location
 for f in folder/*.report.eml; do sendmail -t < "$f"; done
 # or: msmtp -t < report.eml
 ```
+
+Review a report before sending it — it contains a real legal-action warning (see §15).
 
 ## 9. Rate limiting & caching (RDAP/WHOIS)
 
@@ -325,8 +332,16 @@ covering:
 - `make install` — venv + editable install.
 - `make test` — pytest.
 - `make lint` — ruff.
-- `make run FILE=...` — example single-file run.
+- `make run ARGS="..."` — run the CLI through the venv, e.g.
+  `make run ARGS="spam.eml"` or `make run ARGS="--mail --account BIZ"`.
+  Flags must go through `ARGS="..."` — `make run --mail` fails, since `make`
+  itself parses a leading `-` as an option to `make`, never reaching the
+  target.
 - `make clean` — remove venv/build artifacts.
+
+Without `make`, the tool runs directly as `.venv/bin/eml`, or as a module
+via `.venv/bin/python -m eml` (an `eml/__main__.py` delegates to
+`eml.cli.main()`, so both `-m eml` and `-m eml.cli` work identically).
 
 ## 15. Open considerations for a future iteration
 
