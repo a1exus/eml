@@ -5,8 +5,9 @@
 
 ## 1. Overview
 
-`eml` is a Python CLI tool. Given one or more raw `.eml` files (full headers +
-body), it:
+`eml` is a Python CLI tool. Given spam email — as a `.eml` file, piped raw
+bytes, a directory of `.eml` files, or pulled directly from a Mail.app
+mailbox — it:
 
 1. Identifies the spam's true relay origin (not just the possibly-spoofed
    `From:` address).
@@ -15,14 +16,17 @@ body), it:
    Act requirements and a legal-action warning — addressed to that abuse
    contact, with you Cc'd, and the original email attached as evidence.
 
-The tool never sends mail itself. It prints (or writes) a fully composed MIME
-message; you review and send it yourself.
+The tool never sends mail itself. It prints (or writes) fully composed,
+standalone RFC822 MIME messages; you review and send them yourself — batch
+and Mail.app mode write real `.eml` files specifically so they can be piped
+into any standard Unix mail-sending tool (see §8).
 
 ## 2. Goals / Non-goals
 
 **Goals**
-- Parse arbitrary `.eml` input (single file, stdin, or a batch of files) into
-  structured headers/body/relay data using a well-known third-party library.
+- Parse arbitrary `.eml` input (single file, stdin, a batch of files, or a
+  Mail.app mailbox) into structured headers/body/relay data using a
+  well-known third-party library.
 - Reliably find the actual spam-sending IP by walking the `Received:` chain,
   since sender domains in spam are routinely spoofed.
 - Look up an abuse contact for that IP (RDAP), falling back to the sender
@@ -32,9 +36,15 @@ message; you review and send it yourself.
 - Stay within public RDAP/WHOIS rate limits when processing many files.
 - Produce a report a human still reviews before sending — this tool drafts,
   it does not act autonomously on your behalf.
+- Every generated report is a complete, standalone `.eml` file so it can be
+  sent with existing Unix tools (`sendmail -t`, `msmtp -t`, ...) — no SMTP
+  code in this tool.
+- When pulling from Mail.app, never reprocess a message already successfully
+  reported in a previous run.
 
 **Non-goals (out of scope for this design)**
-- Sending email (SMTP integration) — explicitly deferred; see §11.
+- Sending email (SMTP integration) — deliberately out of scope; see §8 for
+  the standard-tools sending pattern this design enables instead.
 - Detecting *which specific* CAN-SPAM clauses a given email violates — the
   report cites the requirements generically (see §7).
 - ARF (Abuse Reporting Format) structured reports — plain MIME with an
@@ -47,28 +57,35 @@ message; you review and send it yourself.
 | `eml file.eml` | Single file, positional arg |
 | `pbpaste \| eml` | Single file from stdin (no positional arg; stdin is piped/non-tty) |
 | `eml -d folder/` | Batch — every `*.eml` in `folder/` |
+| `eml --mail [--account ACCOUNT] [--mbox Junk]` | Pull new messages from a Mail.app mailbox (see §10) |
 | `eml` (no args, stdin is a tty) | Usage error |
 
 Single-file and stdin modes are equivalent once the raw bytes are in hand —
-both feed the same one-file pipeline. Batch mode runs that same pipeline over
-each file in the directory, isolating failures per-file (one bad file doesn't
-abort the run).
+both feed the same one-message pipeline. Batch and Mail.app mode run that
+same pipeline over each message in turn, isolating failures per-message (one
+bad message doesn't abort the run).
 
 ## 4. Architecture
 
 ```
-eml/                       (project root)
+eml/                            (project root)
 ├── pyproject.toml
 ├── Makefile
-├── eml/                   # package
+├── eml/                        # package
 │   ├── __init__.py
-│   ├── cli.py             # argparse; dispatches single/stdin/batch
-│   ├── config.py          # loads ~/.config/eml/config.toml
-│   ├── parser.py          # wraps eml_parser -> headers/body/relay chain
-│   ├── relay.py           # walks Received chain -> originating (spam-source) IP
-│   ├── abuse_lookup.py    # RDAP (ipwhois) -> abuse contact; WHOIS domain fallback; cache+throttle
-│   ├── recipient.py       # auto-detect "your" email: X-Original-To → Delivered-To → To
-│   └── report.py          # composes the MIME report (EmailMessage)
+│   ├── cli.py                  # argparse; dispatches single/stdin/batch/mail
+│   ├── config.py                # loads ~/.config/eml/config.toml
+│   ├── env.py                   # tiny .env reader (EML_MAIL_ACCOUNT)
+│   ├── parser.py                # wraps eml_parser -> headers/body/relay chain
+│   ├── relay.py                 # walks Received chain -> originating (spam-source) IP
+│   ├── abuse_lookup.py          # RDAP (ipwhois) -> abuse contact; WHOIS domain fallback; cache+throttle
+│   ├── recipient.py             # auto-detect "your" email: X-Original-To → Delivered-To → To
+│   ├── report.py                # composes the MIME report (EmailMessage)
+│   ├── mail_source.py           # talks to Mail.app via osascript
+│   ├── mail_state.py            # ~/.cache/eml/mail_state.json processed-id tracking
+│   └── applescript/
+│       ├── list_ids.applescript # -> comma-separated message ids in a mailbox
+│       └── get_source.applescript # id -> raw RFC822 source of one message
 └── tests/
     ├── fixtures/*.eml
     └── test_*.py
@@ -83,10 +100,14 @@ eml/                       (project root)
 - Stdlib `email.message.EmailMessage` — builds the outgoing report so MIME
   structure (including the `message/rfc822` attachment) is correct by
   construction.
+- macOS `osascript` (system binary, not a Python dependency) — drives
+  Mail.app for the `--mail` input source. No `EML_MAIL_ACCOUNT`/Mail.app
+  dependency exists on the file/stdin/batch paths.
 
-## 5. Pipeline (per file)
+## 5. Pipeline (per message)
 
-1. **Read** — from file path or stdin; raw bytes handed to `eml_parser`.
+1. **Read** — raw bytes, regardless of source (file path, stdin, a batch
+   directory entry, or Mail.app via `mail_source.py`).
 2. **Parse** — structured dict: headers, body, `Received:` chain with hop
    IPs.
 3. **Identify relay/origin** (`relay.py`) — walk the `Received:` chain from
@@ -99,8 +120,8 @@ eml/                       (project root)
    - If empty/unavailable → WHOIS lookup on the sender's domain (from
      `From:`/`Return-Path:`) → abuse contact if present, else
      `abuse@<domain>` by convention.
-   - If both fail → this file fails with a specific error naming what was
-     tried; in batch mode, processing continues with the remaining files.
+   - If both fail → this message fails with a specific error naming what
+     was tried; in batch/Mail.app mode, processing continues with the rest.
 5. **Resolve reporter address** (`recipient.py`) — see §6.
 6. **Compose report** (`report.py`) — see §7.
 7. **Output** — see §8.
@@ -114,8 +135,8 @@ Precedence, highest wins:
 3. Auto-detected from the parsed eml's headers, in order:
    `X-Original-To` → `Delivered-To` → `To` (first one present).
 
-If all three yield nothing, that file fails with a clear error (a report
-needs a `From:`/`Cc:` address) — isolated per-file in batch mode.
+If all three yield nothing, that message fails with a clear error (a report
+needs a `From:`/`Cc:` address) — isolated per-message in batch/Mail.app mode.
 
 ## 7. Report content
 
@@ -144,15 +165,27 @@ Non-goals).
 - **Single file / stdin mode** — composed report printed to stdout
   (`msg.as_string()`); redirect with `> report.eml` or pipe into a mail
   client.
-- **Batch mode** — one report file per input, written to an output
-  directory (default `./reports/`, override with `--output-dir`), named
-  `<input-stem>.report.eml`.
+- **Batch mode** — one report file per input, written **next to its input**
+  in the same directory (default), named `<input-stem>.report.eml`.
+  `--output-dir DIR` overrides the destination if you want them elsewhere.
+- **Mail.app mode** — one report file per new message, named
+  `<mail-id>.report.eml`, written to the current working directory.
+
+**Sending the reports.** Every report is a complete, standalone RFC822
+message (valid `From:`/`To:`/`Cc:`/`Subject:` headers, MIME body +
+attachment) — deliberately so it can be handed straight to any standard
+Unix mail-sending tool instead of this tool needing its own SMTP client:
+
+```bash
+for f in folder/*.report.eml; do sendmail -t < "$f"; done
+# or: msmtp -t < report.eml
+```
 
 ## 9. Rate limiting & caching (RDAP/WHOIS)
 
-Spam campaigns often share infrastructure, so across many `.eml` files the
-same source IP or domain recurs. Querying public RDAP/WHOIS endpoints too
-fast risks our own IP getting rate-limited or blocked.
+Spam campaigns often share infrastructure, so across many messages the same
+source IP or domain recurs. Querying public RDAP/WHOIS endpoints too fast
+risks our own IP getting rate-limited or blocked.
 
 - **Persistent cache** — `~/.cache/eml/lookups.json`, keyed by IP or domain
   → `{contact, source: "rdap"|"whois", looked_up_at}`. Applies to every
@@ -166,11 +199,55 @@ fast risks our own IP getting rate-limited or blocked.
 - **Backoff on failure** — on a 429/rate-limit/transient error: exponential
   backoff (2s → 4s → 8s), up to 3 retries. If still failing: IP lookup
   exhausted → fall back to domain WHOIS; if domain WHOIS also exhausted →
-  that file fails with a clear per-file error (§5 step 4).
+  that message fails with a clear per-message error (§5 step 4).
 - Delay/retry parameters are hardcoded, not exposed as CLI flags — keeps
   the CLI surface small (§2 Goals).
 
-## 10. Config & CLI reference
+## 10. Mail.app input source
+
+`eml --mail [--account ACCOUNT] [--mbox Junk]` pulls new spam directly out
+of a local Mail.app mailbox — no manual export step.
+
+**How it talks to Mail.app** — two small AppleScript files, driven via
+`osascript`, verified against a real account/mailbox during design (macOS
+26, Mail 16, account "BIZ", folder "Junk", 570 messages):
+- `list_ids.applescript ACCOUNT MBOX` → the comma-separated Mail-internal
+  `id` of every message currently in that mailbox. This `id` was confirmed
+  unique across mailboxes *and* accounts (checked BIZ/Junk vs BIZ/INBOX vs
+  iCloud/INBOX — disjoint ranges, consistent with one global auto-increment
+  counter for the whole local Mail database) — safe to use as a filename
+  with no collision risk. Not documented by Apple, so this holds under
+  normal use but not across a full local-database rebuild.
+- `get_source.applescript ACCOUNT MBOX ID` → the full raw RFC822 source of
+  one message — exactly what `parser.py` expects, with no `.emlx` unwrapping
+  needed (this goes through Mail's own scripting interface, not the raw
+  on-disk store, which also avoids needing Full Disk Access).
+- **Gotcha caught during verification:** `osascript` always appends exactly
+  one trailing newline to whatever a script returns on stdout, regardless of
+  the content. Naively stripping trailing newlines would corrupt any message
+  whose real content already ends in one; the fix is removing exactly one
+  trailing `\n` (Python's `str.removesuffix("\n")`), not `.rstrip("\n")`.
+
+**Delta tracking** — `~/.cache/eml/mail_state.json`, keyed by
+`"<account>/<mbox>"` → list of message ids already successfully reported.
+Each run: list all current ids, diff against the processed set, process only
+the new ones. State is written incrementally, after each message succeeds —
+so a message that fails is simply never marked processed and is retried
+automatically on the next run (no separate export/retry bookkeeping needed).
+First run for an account/mailbox has no state yet, so it processes
+everything currently there.
+
+**`--account` resolution** — CLI `--account` flag, else `EML_MAIL_ACCOUNT`
+read from a project-local `.env` file (a small hand-rolled reader in
+`env.py` — not a new dependency, keeping the third-party library list in §4
+unchanged). Errors clearly if neither is set. `--mbox` defaults to `"Junk"`.
+
+**Operational expectation** — fetching source for ~570 messages takes
+roughly 0.2s each via AppleScript (~2 minutes total); combined with the §9
+rate limiting, a full first-run sweep of a backlog that size can take 10+
+minutes. Expected, not a bug.
+
+## 11. Config & CLI reference
 
 **Config file** — `~/.config/eml/config.toml` (optional):
 ```toml
@@ -178,16 +255,25 @@ from_name = "Your Name"
 from_email = "you@example.com"
 ```
 
+**`.env`** (optional, git-ignored, read from `.env` in the current working
+directory where `eml` is invoked — not a fixed project path):
+```
+EML_MAIL_ACCOUNT=BIZ
+```
+
 **CLI:**
 ```
 eml [FILE]                  Single file (positional) or stdin if omitted and piped
 eml -d, --dir DIR           Batch mode: process every *.eml in DIR
-eml --output-dir DIR        Batch mode output location (default: ./reports/)
+eml --output-dir DIR        Batch mode output location (default: next to each input)
+eml --mail                  Pull new messages from a Mail.app mailbox
+eml --account ACCOUNT       Mail.app account (overrides EML_MAIL_ACCOUNT in .env)
+eml --mbox MBOX             Mail.app mailbox (default: Junk)
 eml --from-email ADDR       Override reporter From:/Cc: address
 eml --from-name NAME        Override reporter display name
 ```
 
-## 11. Error handling
+## 12. Error handling
 
 Every failure mode names what was attempted and what's missing:
 
@@ -196,13 +282,16 @@ Every failure mode names what was attempted and what's missing:
 - No abuse contact found (both RDAP and WHOIS fallback exhausted, after
   retries).
 - No reporter address available (CLI, config, and auto-detect all empty).
-- No `stdin` and no file/dir argument (usage error, non-zero exit).
+- No `stdin` and no file/dir/`--mail` argument (usage error, non-zero exit).
+- `--mail` used with no `--account` and no `EML_MAIL_ACCOUNT` in `.env`.
+- `--mail` given an account or mailbox Mail.app doesn't recognize (the
+  underlying `osascript` error is surfaced, wrapped with context).
 
-In batch mode, per-file failures are logged and do not abort the run; the
-tool exits non-zero overall if any file failed, and prints a summary
-(processed / failed counts) at the end.
+In batch/Mail.app mode, per-message failures are logged and do not abort the
+run; the tool exits non-zero overall if any message failed, and prints a
+summary (processed / failed counts) at the end.
 
-## 12. Testing
+## 13. Testing
 
 `pytest`, table-driven (`@pytest.mark.parametrize`), fixture `.eml` files
 covering:
@@ -212,12 +301,17 @@ covering:
 - RDAP/WHOIS lookup total failure (both exhausted).
 - Reporter-address resolution at each precedence level (flag / config /
   each auto-detect header in order / total failure).
-- Batch mode: mixed success/failure across multiple files, output dir
-  contents, exit code.
+- Batch mode: mixed success/failure across multiple files, reports land next
+  to inputs (and via `--output-dir` override), exit code.
 - Cache: hit avoids network call; expired (>7d) entry is treated as a miss;
   corrupt cache file doesn't crash the run.
+- Mail.app mode (`subprocess.run` to `osascript` mocked, no real Mail.app
+  needed in tests): new-id diffing against stored state, incremental state
+  writes, a failed message staying eligible for retry on the next run, the
+  single-trailing-newline stripping behavior, and `.env`/`--account`
+  precedence.
 
-## 13. Makefile targets
+## 14. Makefile targets
 
 - `make install` — venv + editable install.
 - `make test` — pytest.
@@ -225,12 +319,13 @@ covering:
 - `make run FILE=...` — example single-file run.
 - `make clean` — remove venv/build artifacts.
 
-## 14. Open considerations for a future iteration
+## 15. Open considerations for a future iteration
 
 Not required for the initial version, flagged here so they're not lost:
 
-- **SMTP sending** (§2 Non-goals) — a later `--send` flag once the dry-run
-  workflow has been validated by hand a few times.
+- **SMTP sending** (§2 Non-goals) — deliberately not planned; §8's
+  standard-tool pattern (`sendmail -t` / `msmtp -t`) is the intended
+  long-term answer, not a stopgap.
 - **Legal wording review** — the "legal action" warning paragraph is
   boilerplate; since it makes a real threat, it's worth a one-time careful
   read (not necessarily a lawyer) before the first report actually goes
@@ -251,3 +346,6 @@ Not required for the initial version, flagged here so they're not lost:
   chain is private/reserved (possible with malformed or locally-generated
   test emails), `relay.py` has no public IP to return; this should be a
   named error, not a silent wrong answer.
+- **Mail.app database rebuild** — the message-id uniqueness §10 relies on
+  is empirically verified, not Apple-documented; a full local Mail database
+  rebuild is the one scenario that could violate it.
