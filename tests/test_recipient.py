@@ -24,3 +24,8 @@ def test_falls_back_to_to_header():
 def test_returns_none_without_any_recipient_header():
     parsed = parse_eml((FIXTURES / "no_recipient_headers.eml").read_bytes())
     assert resolve_auto_recipient(parsed) is None
+
+
+def test_extracts_first_address_from_multi_address_to_header():
+    parsed = parse_eml((FIXTURES / "multi_address_to.eml").read_bytes())
+    assert resolve_auto_recipient(parsed) == "victim1@other.example"
