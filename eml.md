@@ -139,16 +139,38 @@ Precedence, highest wins:
 1. `--from-email` / `--from-name` CLI flags.
 2. `~/.config/eml/config.toml` (`from_email`, `from_name`).
 3. Auto-detected from the parsed eml's headers, in order:
-   `X-Original-To` → `Delivered-To` → `To` (first one present).
+   `X-Original-To` → `Delivered-To` → `To` (first one present). Parsed via
+   `email.utils.getaddresses` (not `parseaddr`), taking the first address —
+   `parseaddr` returns nothing on a comma-separated multi-address header
+   value, which real spam commonly has.
 
 If all three yield nothing, that message fails with a clear error (a report
 needs a `From:`/`Cc:` address) — isolated per-message in batch/Mail.app mode.
+
+**Auto-detect warning** — whenever tier 3 is what actually supplied the
+address (i.e. neither `--from-email` nor config's `from_email` was set),
+`cli.py` prints `eml: warning: <label>: reporter address auto-detected
+(<address>) -- pass --from-email or set from_email in
+~/.config/eml/config.toml to pin it` to stderr, once per message, across all
+three input modes. This exists because auto-detection trusts a header
+inside the spam message itself — worth flagging per-message rather than
+silently trusting it, especially in batch/Mail.app runs processing many
+messages unattended.
 
 ## 7. Report content
 
 - **From:** / **Cc:** — resolved reporter address (§6).
 - **To:** — discovered abuse contact (§5, step 4).
+- **Date:** / **Message-ID:** — real RFC 5322 values (`email.utils.formatdate`/
+  `make_msgid`), the latter scoped to the reporter's own email domain rather
+  than the local machine's (possibly nonsensical) FQDN.
 - **Subject:** `Spam Report: Unsolicited Email from <source-IP/domain> — <original Subject, truncated>`
+- Header values interpolated from parsed content (the subject snippet, the
+  discovered abuse contact address) are sanitized to strip embedded CR/LF
+  before being placed in a header — `eml_parser` can decode an RFC2047
+  encoded-word into a string containing a newline, which is a known
+  header-injection technique; unsanitized, it would raise deep inside
+  `EmailMessage` and abort the run instead of failing that one message.
 - **Body** (plain text), in order:
   1. Summary — why this is being reported (unsolicited commercial email).
   2. Technical findings — originating IP, which `Received:` hop it came
@@ -174,6 +196,10 @@ Non-goals).
 - **Batch mode** — one report file per input, written **next to its input**
   in the same directory (default), named `<input-stem>.report.eml`.
   `--output-dir DIR` overrides the destination if you want them elsewhere.
+  The `*.eml` glob excludes files already ending `.report.eml`, since that
+  suffix itself matches `*.eml` — without this, a second batch run over the
+  same directory (the default output location) would reprocess its own
+  prior reports as new "spam" forever.
 - **Mail.app mode** — one report file per new message, named
   `<mail-id>.report.eml`, written to the current working directory.
 
@@ -207,12 +233,20 @@ risks our own IP getting rate-limited or blocked.
     treated as a miss and re-queried.
   - A corrupt/unreadable cache file is treated as empty (not fatal) and
     gets rewritten on the next successful lookup.
+  - Only a lookup that genuinely completed (RDAP queried and found no
+    `abuse` role) is cached as a negative result. A lookup that merely
+    failed or exhausted its retries is **not** cached — caching that as a
+    negative would otherwise silently redirect a throttled IP's messages to
+    the WHOIS convention fallback for a full week, even though a plain
+    retry later would have succeeded.
 - **Fixed delay** — 1s between distinct outbound RDAP/WHOIS calls. Cache
   hits skip the delay entirely.
 - **Backoff on failure** — on a 429/rate-limit/transient error: exponential
-  backoff (2s → 4s → 8s), up to 3 retries. If still failing: IP lookup
-  exhausted → fall back to domain WHOIS; if domain WHOIS also exhausted →
-  that message fails with a clear per-message error (§5 step 4).
+  backoff (2s → 4s → 8s), up to 3 retries, with no sleep after the final
+  attempt (there's no subsequent attempt left to wait for). If still
+  failing: IP lookup exhausted → fall back to domain WHOIS; if domain WHOIS
+  also exhausted → that message fails with a clear per-message error (§5
+  step 4).
 - Delay/retry parameters are hardcoded, not exposed as CLI flags — keeps
   the CLI surface small (§2 Goals).
 
@@ -240,6 +274,12 @@ of a local Mail.app mailbox — no manual export step.
   the content. Naively stripping trailing newlines would corrupt any message
   whose real content already ends in one; the fix is removing exactly one
   trailing `\n` (Python's `str.removesuffix("\n")`), not `.rstrip("\n")`.
+- The `subprocess.run` call reading `osascript`'s output decodes with
+  `encoding="utf-8", errors="surrogateescape"` rather than plain `text=True`
+  (which uses the ambient locale codec and can raise `UnicodeDecodeError`
+  uncaught on bytes it can't handle). `surrogateescape` makes the round trip
+  back to bytes lossless, so the attached evidence stays byte-faithful to
+  what Mail.app actually returned.
 
 **Delta tracking** — `~/.cache/eml/mail_state.json`, keyed by
 `"<account>/<mbox>"` → list of message ids already successfully reported.
@@ -291,7 +331,14 @@ eml --from-name NAME        Override reporter display name
 Every failure mode names what was attempted and what's missing:
 
 - Malformed / unparseable `.eml` input.
-- No usable `Received:` headers (can't identify relay origin).
+- No usable `Received:` headers (can't identify relay origin) **and** the
+  abuse contact came from the WHOIS `abuse@<domain>` convention fallback
+  rather than a real registry-provided contact — i.e. no relay evidence and
+  no verified contact, only a fabricated address derived from the easily-
+  spoofed `From:` domain. This fully-unverified combination raises a named
+  error rather than silently drafting a report anyway; either signal alone
+  (no relay IP, or a convention-fallback contact) is not enough to fail on
+  its own.
 - No abuse contact found (both RDAP and WHOIS fallback exhausted, after
   retries).
 - No reporter address available (CLI, config, and auto-detect all empty).

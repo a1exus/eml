@@ -51,7 +51,7 @@ eml ./junk-mail/ --output-dir ./reports/
 eml --mail --account "Work" --mbox Junk
 ```
 
-Reporter identity (the report's `From:`/`Cc:`) is resolved in this order: `--from-email`/`--from-name` flags, then `~/.config/eml/config.toml`, then auto-detected from the spam's own `X-Original-To`/`Delivered-To`/`To` headers. For the `--mail` workflow, it's worth setting `from_email` in the config file up front rather than relying on auto-detection from spam headers.
+Reporter identity (the report's `From:`/`Cc:`) is resolved in this order: `--from-email`/`--from-name` flags, then `~/.config/eml/config.toml`, then auto-detected from the spam's own `X-Original-To`/`Delivered-To`/`To` headers. For the `--mail` workflow, it's worth setting `from_email` in the config file up front rather than relying on auto-detection from spam headers. Whenever auto-detection is what actually resolved it, `eml` prints a `reporter address auto-detected (...)` warning to stderr for that message — trusting a header from the spam itself is a reasonable fallback, but worth knowing about.
 
 ```toml
 # ~/.config/eml/config.toml
