@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import subprocess
+from datetime import date, datetime, time
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).parent / "applescript"
+
+# "From" bound's seconds-ago when --from-date isn't given -- large enough to
+# include any real mailbox (100 years), so list_ids.applescript never needs a
+# separate "unbounded" code path; it always takes two concrete cutoffs.
+UNBOUNDED_SECONDS_AGO = 100 * 365 * 24 * 60 * 60
 
 
 class MailSourceError(Exception):
@@ -27,8 +33,36 @@ def _run_osascript(script_name: str, *args: str) -> str:
     return result.stdout.removesuffix("\n")
 
 
-def list_message_ids(account: str, mbox: str) -> list[str]:
-    output = _run_osascript("list_ids.applescript", account, mbox)
+def _seconds_ago(moment: datetime) -> int:
+    # AppleScript's date parsing is locale-dependent and fragile, so cutoffs
+    # cross the subprocess boundary as a plain "seconds ago" integer instead
+    # of a formatted date string -- the script just does (current date) - N.
+    # datetime.now() is deliberately naive local time here, matching
+    # AppleScript's `current date`, which has no timezone concept at all.
+    return int((datetime.now() - moment).total_seconds())  # noqa: DTZ005
+
+
+def list_message_ids(
+    account: str,
+    mbox: str,
+    *,
+    from_date: date | None = None,
+    to_date: date | None = None,
+) -> list[str]:
+    from_seconds_ago = (
+        _seconds_ago(datetime.combine(from_date, time.min))
+        if from_date is not None
+        else UNBOUNDED_SECONDS_AGO
+    )
+    # A to_date of today (or later) yields a negative "seconds ago", which
+    # pushes the AppleScript cutoff into the future -- i.e. no upper-bound
+    # trimming in practice, correctly, with no special-casing needed here.
+    to_seconds_ago = (
+        _seconds_ago(datetime.combine(to_date, time.max)) if to_date is not None else 0
+    )
+    output = _run_osascript(
+        "list_ids.applescript", account, mbox, str(from_seconds_ago), str(to_seconds_ago)
+    )
     if not output:
         return []
     return output.split(",")

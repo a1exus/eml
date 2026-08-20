@@ -1,18 +1,76 @@
 import subprocess
+from datetime import date, timedelta
 
 import pytest
 
-from eml.mail_source import MailSourceError, fetch_message_source, list_message_ids
+from eml.mail_source import (
+    UNBOUNDED_SECONDS_AGO,
+    MailSourceError,
+    fetch_message_source,
+    list_message_ids,
+)
 
 
 def test_list_message_ids_parses_comma_separated_output(monkeypatch):
     def fake_run(cmd, **kwargs):
         assert cmd[0] == "osascript"
-        assert cmd[2:] == ["BIZ", "Junk"]
+        assert cmd[2] == "BIZ"
+        assert cmd[3] == "Junk"
         return subprocess.CompletedProcess(cmd, 0, stdout="683588,683589,683590\n", stderr="")
 
     monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
     assert list_message_ids("BIZ", "Junk") == ["683588", "683589", "683590"]
+
+
+def test_list_message_ids_default_date_range_is_unbounded(monkeypatch):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="1\n", stderr="")
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    list_message_ids("BIZ", "Junk")
+
+    assert captured["cmd"][4] == str(UNBOUNDED_SECONDS_AGO)
+    assert captured["cmd"][5] == "0"
+
+
+def test_list_message_ids_computes_seconds_ago_for_date_range(monkeypatch):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="1\n", stderr="")
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+
+    ten_days_ago = date.today() - timedelta(days=10)  # noqa: DTZ011
+    five_days_ago = date.today() - timedelta(days=5)  # noqa: DTZ011
+    list_message_ids("BIZ", "Junk", from_date=ten_days_ago, to_date=five_days_ago)
+
+    from_seconds_ago = int(captured["cmd"][4])
+    to_seconds_ago = int(captured["cmd"][5])
+    # from_date's cutoff is start-of-day 10 days ago: "now" is somewhere later that same 24h span.
+    assert 10 * 86400 <= from_seconds_ago <= 11 * 86400
+    # to_date's cutoff is end-of-day 5 days ago: about 4 days of "seconds ago" from now.
+    assert 4 * 86400 <= to_seconds_ago <= 5 * 86400
+
+
+def test_list_message_ids_to_date_today_has_no_effective_upper_bound(monkeypatch):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="1\n", stderr="")
+
+    monkeypatch.setattr("eml.mail_source.subprocess.run", fake_run)
+    list_message_ids("BIZ", "Junk", to_date=date.today())  # noqa: DTZ011
+
+    # today's end-of-day cutoff is still in the future relative to "now", so
+    # "seconds ago" is <= 0 -- the AppleScript cutoff lands at/after now, i.e.
+    # nothing gets trimmed off the recent end, with no special-casing needed.
+    assert int(captured["cmd"][5]) <= 0
 
 
 def test_list_message_ids_empty_mailbox_returns_empty_list(monkeypatch):

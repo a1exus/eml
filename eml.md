@@ -252,14 +252,29 @@ risks our own IP getting rate-limited or blocked.
 
 ## 10. Mail.app input source
 
-`eml --mail [--account ACCOUNT] [--mbox Junk]` pulls new spam directly out
-of a local Mail.app mailbox — no manual export step.
+`eml --mail [--account ACCOUNT] [--mbox Junk] [--from-date DATE] [--to-date DATE]`
+pulls new spam directly out of a local Mail.app mailbox — no manual export
+step.
+
+**Date-range filter** — `--from-date`/`--to-date` (each accepting
+`YYYY-MM-DD`, or the keywords `today`/`yesterday`/`now`) restrict which
+messages `list_ids.applescript` even returns, filtered by "date received"
+via an AppleScript `whose` clause — cheaper than fetching every message's
+source just to discard most of it. Only valid with `--mail`; giving one
+without `--mail`, or a `--from-date` after `--to-date`, is a usage error
+(exit 2). This is a filter layered *on top of* delta tracking below, not a
+replacement for it — both apply together. Like the trailing-newline fix
+above, the cutoffs cross the `osascript` boundary as plain "seconds ago"
+integers rather than formatted date strings, for the same locale-parsing
+reason; verified live against BIZ/Junk (a 4-day window correctly returned a
+subset of the mailbox's total message count).
 
 **How it talks to Mail.app** — two small AppleScript files, driven via
 `osascript`, verified against a real account/mailbox during design (macOS
 26, Mail 16, account "BIZ", folder "Junk", 570 messages):
-- `list_ids.applescript ACCOUNT MBOX` → the comma-separated Mail-internal
-  `id` of every message currently in that mailbox. This `id` was confirmed
+- `list_ids.applescript ACCOUNT MBOX FROM_SECONDS_AGO TO_SECONDS_AGO` → the
+  comma-separated Mail-internal `id` of every message in that mailbox with
+  "date received" between the two cutoffs. This `id` was confirmed
   unique across mailboxes *and* accounts (checked BIZ/Junk vs BIZ/INBOX vs
   iCloud/INBOX — disjoint ranges, consistent with one global auto-increment
   counter for the whole local Mail database) — safe to use as a filename
@@ -322,6 +337,10 @@ eml --output-dir DIR        Batch mode output location (default: next to each in
 eml --mail                  Pull new messages from a Mail.app mailbox
 eml --account ACCOUNT       Mail.app account (overrides EML_MAIL_ACCOUNT in .env)
 eml --mbox MBOX             Mail.app mailbox (default: Junk)
+eml --from-date DATE        --mail only: only messages received on/after DATE
+                             (YYYY-MM-DD, or today/yesterday/now)
+eml --to-date DATE          --mail only: only messages received on/before DATE
+                             (YYYY-MM-DD, or today/yesterday/now)
 eml --from-email ADDR       Override reporter From:/Cc: address
 eml --from-name NAME        Override reporter display name
 ```
@@ -349,6 +368,12 @@ Every failure mode names what was attempted and what's missing:
 - `--mail` used with no `--account` and no `EML_MAIL_ACCOUNT` in `.env`.
 - `--mail` given an account or mailbox Mail.app doesn't recognize (the
   underlying `osascript` error is surfaced, wrapped with context).
+- `--from-date`/`--to-date` given without `--mail` (usage error, non-zero
+  exit).
+- `--from-date` given a value after `--to-date`'s value (usage error,
+  non-zero exit).
+- `--from-date`/`--to-date` given a value that's neither `YYYY-MM-DD` nor
+  `today`/`yesterday`/`now` (usage error, non-zero exit).
 
 In batch/Mail.app mode, per-message failures are logged and do not abort the
 run; the tool exits non-zero overall if any message failed, and prints a

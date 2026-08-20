@@ -1,5 +1,6 @@
 import io
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -231,7 +232,7 @@ def _isolated_mail_state(tmp_path, monkeypatch):
 
 def test_mail_mode_processes_new_messages(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: ["1", "2"])
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox, **kwargs: ["1", "2"])
     monkeypatch.setattr(
         cli,
         "fetch_message_source",
@@ -253,7 +254,7 @@ def test_mail_mode_skips_already_processed_ids(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "MailState", lambda: MailState(tmp_path / "mail_state.json"))
     MailState(tmp_path / "mail_state.json").mark_processed("BIZ", "Junk", "1")
-    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: ["1", "2"])
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox, **kwargs: ["1", "2"])
     monkeypatch.setattr(
         cli,
         "fetch_message_source",
@@ -269,7 +270,7 @@ def test_mail_mode_skips_already_processed_ids(monkeypatch, tmp_path):
 
 def test_mail_mode_failed_message_is_not_marked_processed(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: ["1"])
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox, **kwargs: ["1"])
     monkeypatch.setattr(
         cli,
         "fetch_message_source",
@@ -299,7 +300,7 @@ def test_mail_mode_falls_back_to_env_account(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         cli, "read_env_value", lambda key: "BIZ" if key == "EML_MAIL_ACCOUNT" else None
     )
-    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox: [])
+    monkeypatch.setattr(cli, "list_message_ids", lambda account, mbox, **kwargs: [])
 
     exit_code = cli.main(["--mail"])
 
@@ -311,4 +312,68 @@ def test_mail_mode_falls_back_to_env_account(monkeypatch, tmp_path, capsys):
 def test_path_and_mail_together_is_usage_error():
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--mail", str(FIXTURES / "normal.eml")])
+    assert exc_info.value.code == 2
+
+
+def test_mail_mode_passes_iso_dates_through_to_list_message_ids(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+
+    def fake_list_message_ids(account, mbox, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(cli, "list_message_ids", fake_list_message_ids)
+
+    exit_code = cli.main(
+        [
+            "--mail",
+            "--account",
+            "BIZ",
+            "--from-date",
+            "2026-08-01",
+            "--to-date",
+            "2026-08-09",
+        ]
+    )
+
+    assert exit_code == 0
+    assert captured["from_date"] == date(2026, 8, 1)
+    assert captured["to_date"] == date(2026, 8, 9)
+
+
+def test_mail_mode_accepts_relative_date_keywords(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+
+    def fake_list_message_ids(account, mbox, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(cli, "list_message_ids", fake_list_message_ids)
+
+    exit_code = cli.main(["--mail", "--account", "BIZ", "--from-date", "yesterday", "--to-date", "now"])
+
+    assert exit_code == 0
+    assert captured["from_date"] == date.today() - timedelta(days=1)  # noqa: DTZ011
+    assert captured["to_date"] == date.today()  # noqa: DTZ011
+
+
+def test_invalid_date_format_is_a_usage_error():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--mail", "--account", "BIZ", "--from-date", "not-a-date"])
+    assert exc_info.value.code == 2
+
+
+def test_from_date_after_to_date_is_a_usage_error():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(
+            ["--mail", "--account", "BIZ", "--from-date", "2026-08-09", "--to-date", "2026-08-01"]
+        )
+    assert exc_info.value.code == 2
+
+
+def test_date_flags_without_mail_is_a_usage_error():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main([str(FIXTURES / "normal.eml"), "--from-date", "today"])
     assert exc_info.value.code == 2

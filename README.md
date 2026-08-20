@@ -49,7 +49,13 @@ eml ./junk-mail/ --output-dir ./reports/
 # Straight from a Mail.app mailbox (macOS only) — reports written to the
 # current directory, one per new message since the last run
 eml --mail --account "Work" --mbox Junk
+
+# ...restricted to a date range (YYYY-MM-DD, or today/yesterday/now)
+eml --mail --account "Work" --from-date 2026-08-01 --to-date 2026-08-09
+eml --mail --account "Work" --from-date yesterday --to-date today
 ```
+
+`--from-date`/`--to-date` only apply to `--mail` — they filter which messages Mail.app even returns (by "date received"), on top of the delta tracking below, not instead of it.
 
 Reporter identity (the report's `From:`/`Cc:`) is resolved in this order: `--from-email`/`--from-name` flags, then `~/.config/eml/config.toml`, then auto-detected from the spam's own `X-Original-To`/`Delivered-To`/`To` headers. For the `--mail` workflow, it's worth setting `from_email` in the config file up front rather than relying on auto-detection from spam headers. Whenever auto-detection is what actually resolved it, `eml` prints a `reporter address auto-detected (...)` warning to stderr for that message — trusting a header from the spam itself is a reasonable fallback, but worth knowing about.
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 from eml.abuse_lookup import AbuseLookupError
@@ -29,6 +30,24 @@ _PER_MESSAGE_ERRORS = (
 )
 
 
+def _parse_date_arg(value: str) -> date:
+    # Deliberately the naive local date, not an aware one: this feeds
+    # mail_source.list_message_ids' "seconds ago" cutoffs, which must match
+    # AppleScript's `current date` -- itself naive local time with no
+    # timezone concept at all.
+    keyword = value.strip().lower()
+    if keyword in ("today", "now"):
+        return date.today()  # noqa: DTZ011
+    if keyword == "yesterday":
+        return date.today() - timedelta(days=1)  # noqa: DTZ011
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid date {value!r}: use YYYY-MM-DD, or 'today'/'yesterday'/'now'"
+        ) from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eml", description="Generate CAN-SPAM abuse reports from .eml files."
@@ -51,6 +70,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--account", help="Mail.app account for --mail (overrides EML_MAIL_ACCOUNT in .env)."
     )
     parser.add_argument("--mbox", default="Junk", help="Mail.app mailbox for --mail (default: Junk).")
+    parser.add_argument(
+        "--from-date",
+        type=_parse_date_arg,
+        help="--mail only: only consider messages received on/after this date "
+        "(YYYY-MM-DD, or 'today'/'yesterday'/'now'). Default: no lower bound.",
+    )
+    parser.add_argument(
+        "--to-date",
+        type=_parse_date_arg,
+        help="--mail only: only consider messages received on/before this date "
+        "(YYYY-MM-DD, or 'today'/'yesterday'/'now'). Default: no upper bound.",
+    )
     parser.add_argument("--from-email", help="Override the reporter From:/Cc: address.")
     parser.add_argument("--from-name", help="Override the reporter display name.")
     return parser
@@ -141,7 +172,9 @@ def _run_mail(
     account: str, mbox: str, args: argparse.Namespace, config: Config, cache: LookupCache
 ) -> int:
     try:
-        all_ids = list_message_ids(account, mbox)
+        all_ids = list_message_ids(
+            account, mbox, from_date=args.from_date, to_date=args.to_date
+        )
     except MailSourceError as exc:
         print(f"eml: error: could not list messages for {account}/{mbox}: {exc}", file=sys.stderr)
         return 1
@@ -187,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.path and args.mail:
         parser.error("PATH and --mail cannot be used together")
+    if (args.from_date or args.to_date) and not args.mail:
+        parser.error("--from-date/--to-date only apply to --mail")
+    if args.from_date and args.to_date and args.from_date > args.to_date:
+        parser.error(f"--from-date {args.from_date} is after --to-date {args.to_date}")
 
     config = load_config()
     cache = LookupCache()
