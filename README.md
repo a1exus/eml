@@ -50,9 +50,8 @@ eml ./junk-mail/ --output-dir ./reports/
 # current directory, one per new message since the last run
 eml --mail --account "Work" --mbox Junk
 
-# ...restricted to a date range (YYYY-MM-DD, or today/yesterday/now)
+# ...restricted to a date range (YYYY-MM-DD)
 eml --mail --account "Work" --from-date 2026-08-01 --to-date 2026-08-09
-eml --mail --account "Work" --from-date yesterday --to-date today
 ```
 
 `--from-date`/`--to-date` only apply to `--mail` — they filter which messages Mail.app even returns (by "date received"), on top of the delta tracking below, not instead of it.

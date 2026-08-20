@@ -256,9 +256,10 @@ risks our own IP getting rate-limited or blocked.
 pulls new spam directly out of a local Mail.app mailbox — no manual export
 step.
 
-**Date-range filter** — `--from-date`/`--to-date` (each accepting
-`YYYY-MM-DD`, or the keywords `today`/`yesterday`/`now`) restrict which
-messages `list_ids.applescript` even returns, filtered by "date received"
+**Date-range filter** — `--from-date`/`--to-date` (each `YYYY-MM-DD`,
+parsed via stdlib `date.fromisoformat` — no relative keywords, deliberately:
+see §15) restrict which messages `list_ids.applescript` even returns,
+filtered by "date received"
 via an AppleScript `whose` clause — cheaper than fetching every message's
 source just to discard most of it. Only valid with `--mail`; giving one
 without `--mail`, or a `--from-date` after `--to-date`, is a usage error
@@ -338,9 +339,9 @@ eml --mail                  Pull new messages from a Mail.app mailbox
 eml --account ACCOUNT       Mail.app account (overrides EML_MAIL_ACCOUNT in .env)
 eml --mbox MBOX             Mail.app mailbox (default: Junk)
 eml --from-date DATE        --mail only: only messages received on/after DATE
-                             (YYYY-MM-DD, or today/yesterday/now)
+                             (YYYY-MM-DD)
 eml --to-date DATE          --mail only: only messages received on/before DATE
-                             (YYYY-MM-DD, or today/yesterday/now)
+                             (YYYY-MM-DD)
 eml --from-email ADDR       Override reporter From:/Cc: address
 eml --from-name NAME        Override reporter display name
 ```
@@ -372,8 +373,8 @@ Every failure mode names what was attempted and what's missing:
   exit).
 - `--from-date` given a value after `--to-date`'s value (usage error,
   non-zero exit).
-- `--from-date`/`--to-date` given a value that's neither `YYYY-MM-DD` nor
-  `today`/`yesterday`/`now` (usage error, non-zero exit).
+- `--from-date`/`--to-date` given a value that isn't `YYYY-MM-DD` (usage
+  error, non-zero exit).
 
 In batch/Mail.app mode, per-message failures are logged and do not abort the
 run; the tool exits non-zero overall if any message failed, and prints a
@@ -445,3 +446,10 @@ Not required for the initial version, flagged here so they're not lost:
 - **Mail.app database rebuild** — the message-id uniqueness §10 relies on
   is empirically verified, not Apple-documented; a full local Mail database
   rebuild is the one scenario that could violate it.
+- **`--from-date`/`--to-date` relative keywords** — an earlier iteration
+  accepted `today`/`yesterday`/`now` alongside `YYYY-MM-DD`. Deliberately
+  removed: a real natural-language date parser (`dateparser`) would pull in
+  a dependency tree just for three keywords, which is the same tradeoff
+  already decided against for `.env` reading (§4/§11) — stdlib
+  `date.fromisoformat` alone covers it. Revisit only if a real need for more
+  than plain ISO dates shows up.

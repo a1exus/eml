@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 from eml.abuse_lookup import AbuseLookupError
@@ -31,21 +31,10 @@ _PER_MESSAGE_ERRORS = (
 
 
 def _parse_date_arg(value: str) -> date:
-    # Deliberately the naive local date, not an aware one: this feeds
-    # mail_source.list_message_ids' "seconds ago" cutoffs, which must match
-    # AppleScript's `current date` -- itself naive local time with no
-    # timezone concept at all.
-    keyword = value.strip().lower()
-    if keyword in ("today", "now"):
-        return date.today()  # noqa: DTZ011
-    if keyword == "yesterday":
-        return date.today() - timedelta(days=1)  # noqa: DTZ011
     try:
         return date.fromisoformat(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            f"invalid date {value!r}: use YYYY-MM-DD, or 'today'/'yesterday'/'now'"
-        ) from exc
+        raise argparse.ArgumentTypeError(f"invalid date {value!r}: use YYYY-MM-DD") from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -74,13 +63,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--from-date",
         type=_parse_date_arg,
         help="--mail only: only consider messages received on/after this date "
-        "(YYYY-MM-DD, or 'today'/'yesterday'/'now'). Default: no lower bound.",
+        "(YYYY-MM-DD). Default: no lower bound.",
     )
     parser.add_argument(
         "--to-date",
         type=_parse_date_arg,
         help="--mail only: only consider messages received on/before this date "
-        "(YYYY-MM-DD, or 'today'/'yesterday'/'now'). Default: no upper bound.",
+        "(YYYY-MM-DD). Default: no upper bound.",
     )
     parser.add_argument("--from-email", help="Override the reporter From:/Cc: address.")
     parser.add_argument("--from-name", help="Override the reporter display name.")

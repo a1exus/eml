@@ -1,6 +1,6 @@
 import io
 import sys
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -342,23 +342,6 @@ def test_mail_mode_passes_iso_dates_through_to_list_message_ids(monkeypatch, tmp
     assert captured["to_date"] == date(2026, 8, 9)
 
 
-def test_mail_mode_accepts_relative_date_keywords(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    captured = {}
-
-    def fake_list_message_ids(account, mbox, **kwargs):
-        captured.update(kwargs)
-        return []
-
-    monkeypatch.setattr(cli, "list_message_ids", fake_list_message_ids)
-
-    exit_code = cli.main(["--mail", "--account", "BIZ", "--from-date", "yesterday", "--to-date", "now"])
-
-    assert exit_code == 0
-    assert captured["from_date"] == date.today() - timedelta(days=1)  # noqa: DTZ011
-    assert captured["to_date"] == date.today()  # noqa: DTZ011
-
-
 def test_invalid_date_format_is_a_usage_error():
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--mail", "--account", "BIZ", "--from-date", "not-a-date"])
@@ -375,5 +358,5 @@ def test_from_date_after_to_date_is_a_usage_error():
 
 def test_date_flags_without_mail_is_a_usage_error():
     with pytest.raises(SystemExit) as exc_info:
-        cli.main([str(FIXTURES / "normal.eml"), "--from-date", "today"])
+        cli.main([str(FIXTURES / "normal.eml"), "--from-date", "2026-08-01"])
     assert exc_info.value.code == 2
